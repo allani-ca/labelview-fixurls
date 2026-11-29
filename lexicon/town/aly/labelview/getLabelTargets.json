@@ -1,0 +1,108 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getLabelTargets",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List active indexed targets for an issuer DID and exact label value, newest activity first. By default returns both account targets (DID and app.bsky.actor.profile/self combined per account) and record targets across all AT Protocol collections (retaining subject URI and optional version CID). Use repeatable type and/or collection parameters to select specific target kinds or collections. Removed and expired targets are excluded at query time; results reflect mirrored history.",
+      "parameters": {
+        "type": "params",
+        "required": ["labeler", "value"],
+        "properties": {
+          "labeler": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the labeler that issued the label."
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact label value to match."
+          },
+          "type": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "knownValues": ["account", "record"]
+            },
+            "description": "Optional repeatable target kind filter ('account' and/or 'record'). Omitting both type and collection includes accounts and all record collections."
+          },
+          "collection": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "nsid"
+            },
+            "description": "Optional repeatable collection NSID filter for record targets (for example app.bsky.feed.post or app.bsky.graph.list). Combine with type=account to include accounts alongside selected collections."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum results per page."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Opaque continuation cursor bound to this query."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["targets"],
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Opaque cursor for the next page; absent when all matching targets have been returned."
+            },
+            "targets": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#target"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest",
+          "description": "The query parameters are malformed."
+        },
+        {
+          "name": "InvalidCursor",
+          "description": "The cursor is not valid for this query."
+        },
+        {
+          "name": "InternalServerError",
+          "description": "The storage layer is unavailable."
+        }
+      ]
+    },
+    "target": {
+      "type": "object",
+      "required": ["subject", "latestActivityAt"],
+      "properties": {
+        "subject": {
+          "type": "string",
+          "format": "uri",
+          "description": "Account DID or record AT-URI."
+        },
+        "subjectCid": {
+          "type": "string",
+          "format": "cid",
+          "description": "Optional version CID for record targets."
+        },
+        "latestActivityAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Creation timestamp of the latest mirrored label activity for this target."
+        }
+      }
+    }
+  }
+}

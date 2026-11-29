@@ -67,6 +67,30 @@ Errors: `InvalidRequest` (`400` or `405`), `LabelerNotFound` (`404`), `InternalS
 
 Pass `subject` as a DID or a record AT-URI. A DID includes labels targeting the account itself and its `app.bsky.actor.profile/self` record. A record URI matches exactly. Optionally pass repeatable `labeler` DID parameters to filter results to specific labelers, and `reverse=true` to return events oldest-first instead of newest-first. Accepts `limit` (`1`–`200`, default `50`) and an opaque `cursor` bound to the query parameters. Unknown subjects return an empty array.
 
+### `GET /xrpc/town.aly.labelview.getLabelTargets`
+
+Lists currently active targets (accounts and/or records across any AT Protocol collection) for an issuer DID and exact label value, ordered newest activity first. Account DIDs and `app.bsky.actor.profile/self` records resolve removals and expirations independently before combining into one account DID row; all other record AT-URIs retain their original URI and optional version `subjectCid` (with removals and expirations resolved per `(subject_uri, subject_cid)` version).
+
+Parameters:
+
+- `labeler`: Required issuer DID (`format: did`).
+- `value`: Required non-empty exact label value.
+- `type`: Optional repeatable target kind filter (`"account"` and/or `"record"`).
+- `collection`: Optional repeatable collection NSID filter for record targets (for example `app.bsky.feed.post`, `app.bsky.graph.list`).
+  - Omitting both `type` and `collection` returns active accounts and active records across all collections.
+  - Passing `type=account` returns only accounts; passing `collection=...` restricts records to those collections (combine with `type=account` to include accounts alongside specific collections).
+- `limit`: Optional integer from `1` to `200`. Default `50`.
+- `cursor`: Optional opaque continuation cursor bound to `(labeler, value, type, collection)`.
+
+Response (`200 OK`):
+
+- `targets`: Array of `{ "subject": "<did-or-at-uri>", "subjectCid": "<cid>", "latestActivityAt": "<datetime>" }` objects (`subjectCid` omitted when absent). Removed and expired targets are excluded at query time. Unknown labelers or unmatched values return an empty array.
+- `cursor`: Present only when another page exists.
+
+Coverage caveats: results reflect only events mirrored into SQLite; relay gaps or incomplete origin backfill can omit targets or leave removed labels active until the missing events are mirrored.
+
+Errors: `InvalidRequest` (`400` or `405`), `InvalidCursor` (`400`), `InternalServerError` (`500`).
+
 ### `GET /xrpc/town.aly.labelview.getLabeledAccounts`
 
 Lists distinct accounts labeled by a given issuer DID with an exact label value, ordered by latest activity timestamp (`latestActivityAt`) newest-first by default. Counts labels targeting either the account DID (`did:...`) or its Bluesky profile record (`at://<did>/app.bsky.actor.profile/self`), deduplicated by account DID; labels on other records (such as posts or lists) are excluded. Removals and expirations are resolved per target before combining them, so removing a profile-record label does not cancel a still-active DID label (and vice versa).

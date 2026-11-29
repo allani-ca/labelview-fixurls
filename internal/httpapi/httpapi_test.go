@@ -154,6 +154,10 @@ func (reader failingReader) ListLabeledAccounts(context.Context, store.AccountQu
 	return nil, nil, reader.err
 }
 
+func (reader failingReader) ListActiveTargets(context.Context, store.TargetQuery) ([]store.ActiveTarget, *store.TargetPosition, error) {
+	return nil, nil, reader.err
+}
+
 func (reader failingReader) ListRepoCollections(context.Context, string, bool) ([]store.CollectionCount, error) {
 	return nil, reader.err
 }
@@ -299,5 +303,88 @@ func TestGetLabeledAccountsEndpoint(t *testing.T) {
 	}
 	if len(actPage.Accounts) != 1 || actPage.Accounts[0].DID != "did:plc:a1" || actPage.Accounts[0].Status != "active" {
 		t.Fatalf("activeOnly = %+v", actPage)
+	}
+}
+
+func TestGetLabelTargetsEndpoint(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	if err := db.ApplyFrame(ctx, store.Frame{
+		Sequence: 1, ReceivedAt: base,
+		Events: []store.Event{
+			{UpstreamSequence: 1, BatchPosition: 0, LabelerDID: "did:plc:northsky", SubjectURI: "did:plc:a1", Value: "harassment", CreatedAt: base},
+			{UpstreamSequence: 2, BatchPosition: 1, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a1/app.bsky.actor.profile/self", Value: "harassment", Negated: true, CreatedAt: base.Add(time.Minute)},
+			{UpstreamSequence: 3, BatchPosition: 2, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a2/app.bsky.feed.post/p1", SubjectCID: "bafy1", Value: "harassment", CreatedAt: base.Add(2 * time.Minute)},
+			{UpstreamSequence: 4, BatchPosition: 3, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a3/app.bsky.graph.list/l1", Value: "harassment", CreatedAt: base.Add(3 * time.Minute)},
+			{UpstreamSequence: 5, BatchPosition: 4, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a4/app.bsky.feed.generator/g1", Value: "harassment", CreatedAt: base.Add(4 * time.Minute)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := httpapi.New(db)
+	endpoint := "/xrpc/" + httpapi.GetLabelTargetsNSID
+
+	// Validation errors.
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&type=invalid", http.StatusBadRequest, "InvalidRequest")
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&collection=not-an-nsid", http.StatusBadRequest, "InvalidRequest")
+
+	type respShape struct {
+		Cursor  string `json:"cursor"`
+		Targets []struct {
+			Subject    string `json:"subject"`
+			SubjectCID string `json:"subjectCid"`
+		} `json:"targets"`
+	}
+	fetch := func(query string) respShape {
+		t.Helper()
+		res := request(handler, http.MethodGet, endpoint+"?"+query)
+		if res.Code != http.StatusOK {
+			t.Fatalf("GET ?%s = %d %s", query, res.Code, res.Body)
+		}
+		var out respShape
+		if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// Default (no filter): all 4 active targets across accounts + all collections.
+	all := fetch("labeler=did:plc:northsky&value=harassment")
+	if len(all.Targets) != 4 || all.Targets[0].Subject != "at://did:plc:a4/app.bsky.feed.generator/g1" ||
+		all.Targets[1].Subject != "at://did:plc:a3/app.bsky.graph.list/l1" ||
+		all.Targets[2].Subject != "at://did:plc:a2/app.bsky.feed.post/p1" || all.Targets[2].SubjectCID != "bafy1" ||
+		all.Targets[3].Subject != "did:plc:a1" {
+		t.Fatalf("all targets = %+v", all)
+	}
+
+	// type=account: accounts only.
+	acctOnly := fetch("labeler=did:plc:northsky&value=harassment&type=account")
+	if len(acctOnly.Targets) != 1 || acctOnly.Targets[0].Subject != "did:plc:a1" {
+		t.Fatalf("type=account = %+v", acctOnly)
+	}
+
+	// collection=app.bsky.feed.post&collection=app.bsky.graph.list: only those collections.
+	postsLists := fetch("labeler=did:plc:northsky&value=harassment&collection=app.bsky.feed.post&collection=app.bsky.graph.list")
+	if len(postsLists.Targets) != 2 || postsLists.Targets[0].Subject != "at://did:plc:a3/app.bsky.graph.list/l1" ||
+		postsLists.Targets[1].Subject != "at://did:plc:a2/app.bsky.feed.post/p1" {
+		t.Fatalf("posts+lists = %+v", postsLists)
+	}
+
+	// type=account + collection=app.bsky.feed.post: accounts + posts only.
+	acctPosts := fetch("labeler=did:plc:northsky&value=harassment&type=account&collection=app.bsky.feed.post&limit=1")
+	if len(acctPosts.Targets) != 1 || acctPosts.Targets[0].Subject != "at://did:plc:a2/app.bsky.feed.post/p1" || acctPosts.Cursor == "" {
+		t.Fatalf("acct+posts page 1 = %+v", acctPosts)
+	}
+	// Cursor rejects changed filter scope.
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&cursor="+acctPosts.Cursor, http.StatusBadRequest, "InvalidCursor")
+	acctPosts2 := fetch("labeler=did:plc:northsky&value=harassment&type=account&collection=app.bsky.feed.post&limit=1&cursor=" + acctPosts.Cursor)
+	if len(acctPosts2.Targets) != 1 || acctPosts2.Targets[0].Subject != "did:plc:a1" || acctPosts2.Cursor != "" {
+		t.Fatalf("acct+posts page 2 = %+v", acctPosts2)
 	}
 }

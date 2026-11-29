@@ -18,6 +18,7 @@ All query methods live under `/xrpc/` in the `town.aly.labelview` namespace (Lex
 | Endpoint                                          | Description                                                                                                                   |
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `GET /xrpc/town.aly.labelview.getSubjectEvents`   | Reverse lookup: all label events for a record AT-URI or account DID (+ profile record), with optional `labeler` & `reverse`   |
+| `GET /xrpc/town.aly.labelview.getLabelTargets`    | List active targets (accounts and/or records across any collection) for an issuer `labeler` DID and exact `value`             |
 | `GET /xrpc/town.aly.labelview.getLabeledAccounts` | List distinct accounts labeled by an issuer `labeler` DID with an exact `value` (optional `activeOnly` & `reverse`)           |
 | `GET /xrpc/town.aly.labelview.getLabeledRecords`  | List distinct labeled records for a repository `did` (optional `collection`, `includeDeleted`, `reverse`) across all lexicons |
 | `GET /xrpc/town.aly.labelview.getRepoCollections` | Summarize per-collection labeled record counts for a repository `did` (optional `includeDeleted`)                             |

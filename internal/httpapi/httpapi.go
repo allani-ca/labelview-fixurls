@@ -26,6 +26,7 @@ const (
 	GetSubjectEventsNSID   = "town.aly.labelview.getSubjectEvents"
 	GetLabeledRecordsNSID  = "town.aly.labelview.getLabeledRecords"
 	GetLabeledAccountsNSID = "town.aly.labelview.getLabeledAccounts"
+	GetLabelTargetsNSID    = "town.aly.labelview.getLabelTargets"
 	GetRepoCollectionsNSID = "town.aly.labelview.getRepoCollections"
 	GetLabelerNSID         = "town.aly.labelview.getLabeler"
 	GetLabelersNSID        = "town.aly.labelview.getLabelers"
@@ -44,6 +45,7 @@ func validDID(value string) bool { _, err := syntax.ParseDID(value); return err 
 type Reader interface {
 	ListLabeledRecords(context.Context, store.RecordQuery) ([]store.IndexedRecord, *store.RecordPosition, error)
 	ListLabeledAccounts(context.Context, store.AccountQuery) ([]store.LabeledAccount, *store.AccountPosition, error)
+	ListActiveTargets(context.Context, store.TargetQuery) ([]store.ActiveTarget, *store.TargetPosition, error)
 	ListRepoCollections(context.Context, string, bool) ([]store.CollectionCount, error)
 	GetLabeler(context.Context, string) (store.Labeler, bool, error)
 	ListLabelers(context.Context, store.LabelerQuery) (store.LabelerPage, error)
@@ -154,6 +156,8 @@ func (api api) xrpc(w http.ResponseWriter, r *http.Request) {
 		api.getLabeledRecords(w, r)
 	case GetLabeledAccountsNSID:
 		api.getLabeledAccounts(w, r)
+	case GetLabelTargetsNSID:
+		api.getLabelTargets(w, r)
 	case GetRepoCollectionsNSID:
 		api.getRepoCollections(w, r)
 	case GetOriginBackfillNSID:
