@@ -51,7 +51,10 @@ func main() {
 		"comma-separated declaration collections that mark backfill origins")
 	flag.StringVar(&config.DIDResolverURL, "did-resolver",
 		envString("LABELVIEW_DID_RESOLVER", origin.DefaultDIDResolver),
-		"PLC directory base URL serving DID documents at /{did}")
+		"PLC directory base URL serving DID documents at /{did} (used when -slingshot-url is unset)")
+	flag.StringVar(&config.SlingshotURL, "slingshot-url",
+		envString("LABELVIEW_SLINGSHOT_URL", ""),
+		"Slingshot base URL for DID service resolution via com.bad-example.identity.resolveService")
 	flag.Parse()
 	config.BackfillCollections = splitCollections(collections)
 

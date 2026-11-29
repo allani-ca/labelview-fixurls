@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -24,16 +26,45 @@ type didDocument struct {
 	} `json:"service"`
 }
 
-// resolveDIDEndpoint fetches the labeler's DID document and returns the
-// endpoint it advertises for the ATProtoLabeler service. did:plc documents
-// come from the operator-configured resolver; did:web documents are fetched
-// from the labeler's own domain through the guarded client. Other DID
-// methods have no fetchable document.
+type slingshotServiceResponse struct {
+	Endpoint string `json:"endpoint"`
+}
+
+type xrpcErrorResponse struct {
+	Error   string `json:"error"`
+	Message string `json:"message"`
+}
+
+// resolveDIDEndpoint resolves the labeler's advertised AtprotoLabeler service
+// endpoint. When Config.SlingshotURL is configured, both did:plc and did:web
+// identifiers are resolved through Slingshot's
+// com.bad-example.identity.resolveService endpoint. Otherwise, did:plc
+// documents come from the operator-configured PLC resolver and did:web
+// documents are fetched from the labeler's own domain through the guarded
+// client. Other DID methods have no supported resolution.
 func (engine *Engine) resolveDIDEndpoint(ctx context.Context, didString string) (string, error) {
 	did, err := syntax.ParseDID(didString)
 	if err != nil {
 		return "", err
 	}
+	switch did.Method() {
+	case "plc":
+	case "web":
+		authority := didAuthority(did)
+		if authority == "" {
+			return "", fmt.Errorf("did:web identifier %s has no valid domain", didString)
+		}
+		if err := engine.validateEndpoint("https://" + authority); err != nil {
+			return "", fmt.Errorf("did:web origin %s: %w", didString, err)
+		}
+	default:
+		return "", fmt.Errorf("DID method %q has no supported endpoint resolution", did.Method())
+	}
+
+	if engine.config.SlingshotURL != "" {
+		return engine.resolveSlingshotEndpoint(ctx, did)
+	}
+
 	documentURL := ""
 	client := engine.guarded
 	switch did.Method() {
@@ -45,17 +76,7 @@ func (engine *Engine) resolveDIDEndpoint(ctx context.Context, didString string) 
 		documentURL = base.JoinPath(string(did)).String()
 		client = engine.resolver
 	case "web":
-		authority := didAuthority(did)
-		if authority == "" {
-			return "", fmt.Errorf("did:web identifier %s has no valid domain", didString)
-		}
-		baseURL := "https://" + authority
-		if err := engine.validateEndpoint(baseURL); err != nil {
-			return "", fmt.Errorf("did:web origin %s: %w", didString, err)
-		}
-		documentURL = baseURL + "/.well-known/did.json"
-	default:
-		return "", fmt.Errorf("DID method %q has no supported endpoint resolution", did.Method())
+		documentURL = "https://" + didAuthority(did) + "/.well-known/did.json"
 	}
 	body, err := fetchDocument(ctx, client, documentURL)
 	if err != nil {
@@ -74,6 +95,63 @@ func (engine *Engine) resolveDIDEndpoint(ctx context.Context, didString string) 
 		}
 	}
 	return "", fmt.Errorf("DID document for %s: %w", didString, errNoLabelerService)
+}
+
+func (engine *Engine) resolveSlingshotEndpoint(ctx context.Context, did syntax.DID) (string, error) {
+	base, err := url.Parse(engine.config.SlingshotURL)
+	if err != nil {
+		return "", err
+	}
+	requestURL := base.JoinPath(slingshotResolveServicePath)
+	query := url.Values{}
+	query.Set("did", string(did))
+	query.Set("id", atProtoLabelerServiceID)
+	query.Set("type", atProtoLabelerType)
+	requestURL.RawQuery = query.Encode()
+
+	reqCtx, cancel := context.WithTimeout(ctx, DefaultDialTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(reqCtx, http.MethodGet, requestURL.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Accept", "application/json")
+	response, err := engine.resolver.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode == http.StatusOK {
+		var result slingshotServiceResponse
+		if err := json.Unmarshal(body, &result); err != nil {
+			return "", fmt.Errorf("decode Slingshot service response for %s: %w", did, err)
+		}
+		if result.Endpoint == "" {
+			return "", fmt.Errorf("Slingshot service response for %s has empty endpoint", did)
+		}
+		return result.Endpoint, nil
+	}
+
+	var xrpcErr xrpcErrorResponse
+	_ = json.Unmarshal(body, &xrpcErr)
+	if response.StatusCode == http.StatusBadRequest && xrpcErr.Error == "InvalidRequest" &&
+		strings.Contains(xrpcErr.Message, "failed to match identity") {
+		return "", fmt.Errorf("DID document for %s: %w", did, errNoLabelerService)
+	}
+	if xrpcErr.Error != "" {
+		if xrpcErr.Message != "" {
+			return "", fmt.Errorf("Slingshot resolveService for %s returned HTTP %d (%s: %s)",
+				did, response.StatusCode, xrpcErr.Error, xrpcErr.Message)
+		}
+		return "", fmt.Errorf("Slingshot resolveService for %s returned HTTP %d (%s)",
+			did, response.StatusCode, xrpcErr.Error)
+	}
+	return "", fmt.Errorf("Slingshot resolveService for %s returned HTTP %d", did, response.StatusCode)
 }
 
 func didAuthority(did syntax.DID) string {

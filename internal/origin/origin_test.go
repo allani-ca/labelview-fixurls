@@ -948,6 +948,154 @@ func TestNetworkSafetyHardening(t *testing.T) {
 	}
 }
 
+// TestSlingshotResolutionAndPolicy checks Slingshot's
+// com.bad-example.identity.resolveService integration for both did:plc and
+// did:web, authoritative no-service handling, transient fallback to registry
+// hints, and outbound guard enforcement on returned endpoints.
+func TestSlingshotResolutionAndPolicy(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	plcDID := "did:plc:slingshotplc"
+	webDID := "did:web:labeler.example"
+	noServiceDID := "did:plc:slingshotnosvc"
+	missingDocDID := "did:plc:slingshotmissing"
+	privateEndpointDID := "did:plc:slingshotprivate"
+
+	labelerPLC := &fakeLabeler{t: t}
+	labelerPLC.add(1, map[string]any{
+		"src": plcDID, "uri": "did:plc:subj-plc", "val": "from-slingshot-plc",
+		"cts": "2026-05-01T00:00:00Z",
+	})
+	plcServer := httptest.NewServer(http.HandlerFunc(labelerPLC.handler))
+	t.Cleanup(plcServer.Close)
+
+	labelerWeb := &fakeLabeler{t: t}
+	labelerWeb.add(1, map[string]any{
+		"src": webDID, "uri": "did:plc:subj-web", "val": "from-slingshot-web",
+		"cts": "2026-05-01T00:00:00Z",
+	})
+	webServer := httptest.NewServer(http.HandlerFunc(labelerWeb.handler))
+	t.Cleanup(webServer.Close)
+
+	var seenRequests sync.Map
+	slingshotServer := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != slingshotResolveServicePath {
+			t.Errorf("unexpected slingshot path %q", request.URL.Path)
+			http.NotFound(writer, request)
+			return
+		}
+		q := request.URL.Query()
+		if q.Get("id") != atProtoLabelerServiceID || q.Get("type") != atProtoLabelerType {
+			t.Errorf("unexpected slingshot query %q", request.URL.RawQuery)
+			http.Error(writer, `{"error":"InvalidRequest","message":"bad query"}`, http.StatusBadRequest)
+			return
+		}
+		did := q.Get("did")
+		seenRequests.Store(did, true)
+		writer.Header().Set("Content-Type", "application/json")
+		switch did {
+		case plcDID:
+			_ = json.NewEncoder(writer).Encode(map[string]string{"endpoint": plcServer.URL})
+		case webDID:
+			_ = json.NewEncoder(writer).Encode(map[string]string{"endpoint": webServer.URL})
+		case noServiceDID:
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = writer.Write([]byte(`{"error":"InvalidRequest","message":"failed to match identity (and maybe type)"}`))
+		case missingDocDID:
+			writer.WriteHeader(http.StatusBadRequest)
+			_, _ = writer.Write([]byte(`{"error":"InvalidRequest","message":"Failed to get DID doc"}`))
+		case privateEndpointDID:
+			_ = json.NewEncoder(writer).Encode(map[string]string{"endpoint": "http://10.0.0.5"})
+		default:
+			writer.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(slingshotServer.Close)
+
+	// End-to-end backfill of both did:plc and did:web via Slingshot.
+	if err := db.UpsertOrigins(ctx, []store.Origin{
+		{DID: plcDID},
+		{DID: webDID},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := New(Config{
+		Workers:         2,
+		IdleTimeout:     250 * time.Millisecond,
+		RevisitInterval: 500 * time.Millisecond,
+		BackoffBase:     100 * time.Millisecond,
+		BackoffMax:      time.Second,
+		DIDResolver:     "https://plc.invalid",
+		SlingshotURL:    slingshotServer.URL,
+		AllowPrivate:    true,
+		Logger:          quietLogger(),
+	}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	done := make(chan error, 1)
+	go func() { done <- engine.Run(runCtx) }()
+
+	waitFor(t, "did:plc and did:web origins to backfill via Slingshot", func() bool {
+		a, _, err1 := db.GetOrigin(ctx, plcDID)
+		b, _, err2 := db.GetOrigin(ctx, webDID)
+		return err1 == nil && err2 == nil &&
+			a.Cursor == 1 && a.Endpoint == plcServer.URL && a.EndpointSource == "didDocument" &&
+			b.Cursor == 1 && b.Endpoint == webServer.URL && b.EndpointSource == "didDocument"
+	})
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("engine did not stop cleanly")
+	}
+
+	// Authoritative no-service from Slingshot must NOT fall back to the registry hint.
+	if _, _, err := engine.endpointFor(ctx, store.Origin{
+		DID: noServiceDID, Endpoint: "https://hint.example", EndpointSource: "registry",
+	}); err == nil || !strings.Contains(err.Error(), "AtprotoLabeler") {
+		t.Fatalf("expected AtprotoLabeler refusal, got %v", err)
+	}
+
+	// Transient DID-doc lookup failure falls back to the registry hint.
+	endpoint, source, err := engine.endpointFor(ctx, store.Origin{
+		DID: missingDocDID, Endpoint: "hint.example", EndpointSource: "registry",
+	})
+	if err != nil || endpoint != "https://hint.example" || source != "registry" {
+		t.Fatalf("transient Slingshot fallback = %q (%q), %v", endpoint, source, err)
+	}
+
+	// With the outbound guard enabled, private endpoints returned by Slingshot
+	// are refused without falling back to the registry hint, and non-public
+	// did:web authorities are rejected before contacting Slingshot.
+	guardedEngine, err := New(Config{
+		SlingshotURL: slingshotServer.URL,
+		AllowPrivate: false,
+		Logger:       quietLogger(),
+	}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := guardedEngine.endpointFor(ctx, store.Origin{
+		DID: privateEndpointDID, Endpoint: "https://hint.example", EndpointSource: "registry",
+	}); err == nil || !strings.Contains(err.Error(), "not public") {
+		t.Fatalf("expected private endpoint refusal, got %v", err)
+	}
+	if _, err := guardedEngine.resolveDIDEndpoint(ctx, "did:web:localhost"); err == nil {
+		t.Fatal("expected did:web:localhost to be rejected")
+	}
+	if _, called := seenRequests.Load("did:web:localhost"); called {
+		t.Fatal("Slingshot was called for non-public did:web:localhost")
+	}
+}
+
 func mustCBOR(value any) []byte {
 	encoded, err := cbor.Marshal(value)
 	if err != nil {

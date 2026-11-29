@@ -50,7 +50,8 @@ To limit outbound traffic during an initial rollout:
 
 - Cap the number of backfilled labelers with `-backfill-max-origins=25` or `LABELVIEW_BACKFILL_MAX_ORIGINS=25`. Extra discovered origins stay recorded with status `deferred` and are never visited until you raise or clear the cap.
 - Lower concurrency with `-backfill-workers=4` or `LABELVIEW_BACKFILL_WORKERS=4`.
-- Point `-did-resolver` (`LABELVIEW_DID_RESOLVER`) at a PLC directory mirror that serves full DID documents at `/{did}` if the default `https://plc.directory` rate-limits your host.
+- Point `-slingshot-url` (`LABELVIEW_SLINGSHOT_URL`) at a Slingshot instance (such as `https://slingshot.microcosm.blue` or a cluster-local Slingshot service) to resolve both `did:plc` and `did:web` labeler endpoints via `com.bad-example.identity.resolveService`, avoiding direct `plc.directory` rate limits.
+- Or, without Slingshot, point `-did-resolver` (`LABELVIEW_DID_RESOLVER`) at a PLC directory mirror that serves full DID documents at `/{did}` if the default `https://plc.directory` rate-limits your host.
 - Disable origin backfill completely with `-backfill=false` or `LABELVIEW_BACKFILL=false`. Origin discovery still records labelers in SQLite so you can turn backfill on later.
 
 Heavy labelers with millions of historical labels cannot starve quieter labelers. Each worker yields an active stream after `-backfill-visit` (default `2m`), marks that origin `active`, updates its `lastAttemptAt`, and gives older due origins a turn before resuming it.

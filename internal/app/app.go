@@ -67,8 +67,12 @@ type Config struct {
 	BackfillRevisit time.Duration
 	// BackfillCollections is the declaration collection inventory.
 	BackfillCollections []string
-	// DIDResolverURL resolves did:plc documents for backfill endpoints.
+	// DIDResolverURL resolves did:plc documents for backfill endpoints when
+	// SlingshotURL is empty.
 	DIDResolverURL string
+	// SlingshotURL resolves did:plc and did:web labeler endpoints via a
+	// Slingshot instance's com.bad-example.identity.resolveService endpoint.
+	SlingshotURL string
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -127,6 +131,7 @@ func Run(ctx context.Context, config Config) error {
 			VisitTimeout:    config.BackfillVisitTimeout,
 			RevisitInterval: config.BackfillRevisit,
 			DIDResolver:     config.DIDResolverURL,
+			SlingshotURL:    config.SlingshotURL,
 			Logger:          logger,
 		}, db)
 		if err != nil {
@@ -155,8 +160,13 @@ func Run(ctx context.Context, config Config) error {
 			return fmt.Errorf("listen on %s: %w", addr, err)
 		}
 	}
-	logger.InfoContext(ctx, "labelview serving", "relay", client.URL(), "database", databasePath,
-		"addr", listener.Addr().String())
+	if config.SlingshotURL != "" {
+		logger.InfoContext(ctx, "labelview serving", "relay", client.URL(), "database", databasePath,
+			"addr", listener.Addr().String(), "slingshot", config.SlingshotURL)
+	} else {
+		logger.InfoContext(ctx, "labelview serving", "relay", client.URL(), "database", databasePath,
+			"addr", listener.Addr().String())
+	}
 
 	server := &http.Server{
 		Handler:           httpapi.New(db),

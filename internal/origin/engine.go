@@ -34,15 +34,18 @@ const (
 	DefaultRevisitInterval = 10 * time.Minute
 	DefaultBackoffBase     = 30 * time.Second
 	DefaultBackoffMax      = time.Hour
-	// DefaultDIDResolver resolves did:plc documents. It is operator
-	// configuration (a Slingshot or other compatible resolver may be
-	// substituted) and is not address-guarded; labeler endpoints and did:web
-	// documents always are.
-	DefaultDIDResolver = "https://plc.directory"
-	DefaultDialTimeout = 15 * time.Second
-	subscribeMethod    = "com.atproto.label.subscribeLabels"
-	subscribePath      = "/xrpc/com.atproto.label.subscribeLabels"
-	atProtoLabelerType = "AtprotoLabeler"
+	// DefaultDIDResolver resolves did:plc documents via GET /{did}. It is
+	// operator configuration (a PLC directory mirror may be substituted) and
+	// is not address-guarded; labeler endpoints and direct did:web documents
+	// always are. To resolve via a Slingshot instance instead, set
+	// Config.SlingshotURL.
+	DefaultDIDResolver          = "https://plc.directory"
+	DefaultDialTimeout          = 15 * time.Second
+	subscribeMethod             = "com.atproto.label.subscribeLabels"
+	subscribePath               = "/xrpc/com.atproto.label.subscribeLabels"
+	slingshotResolveServicePath = "/xrpc/com.bad-example.identity.resolveService"
+	atProtoLabelerServiceID     = "#atproto_labeler"
+	atProtoLabelerType          = "AtprotoLabeler"
 )
 
 type Config struct {
@@ -61,8 +64,14 @@ type Config struct {
 	RevisitInterval time.Duration
 	BackoffBase     time.Duration
 	BackoffMax      time.Duration
-	// DIDResolver is the did:plc document resolution base URL.
+	// DIDResolver is the did:plc document resolution base URL used when
+	// SlingshotURL is empty.
 	DIDResolver string
+	// SlingshotURL is an optional Slingshot base URL. When set, both did:plc
+	// and did:web labeler endpoints are resolved via Slingshot's
+	// com.bad-example.identity.resolveService endpoint instead of fetching
+	// DID documents directly.
+	SlingshotURL string
 	// AllowPrivate disables the outbound address guard and port restriction.
 	// It exists so deterministic tests can serve fake origins on loopback.
 	AllowPrivate bool
@@ -121,6 +130,11 @@ func New(config Config, db *store.Store) (*Engine, error) {
 		config.DIDResolver = DefaultDIDResolver
 	} else if err := validateResolverURL(config.DIDResolver); err != nil {
 		return nil, fmt.Errorf("DID resolver URL: %w", err)
+	}
+	if config.SlingshotURL != "" {
+		if err := validateResolverURL(config.SlingshotURL); err != nil {
+			return nil, fmt.Errorf("Slingshot URL: %w", err)
+		}
 	}
 	if config.Logger == nil {
 		config.Logger = slog.Default()

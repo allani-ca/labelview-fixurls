@@ -747,6 +747,16 @@ func TestRunRejectsInvalidBackfillConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "invalid slingshot URL",
+			config: app.Config{
+				RelayURL:        "http://relay.example",
+				DatabasePath:    filepath.Join(t.TempDir(), "slingshot.db"),
+				BackfillEnabled: true,
+				SlingshotURL:    "https://slingshot.example?bad=1",
+				Logger:          quietLogger,
+			},
+		},
+		{
 			name: "negative max origins",
 			config: app.Config{
 				RelayURL:           "http://relay.example",
