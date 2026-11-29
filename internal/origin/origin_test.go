@@ -1075,6 +1075,75 @@ func TestIdleBehindKnownHead(t *testing.T) {
 	}
 }
 
+func TestSchedulePrioritizesActiveOverQuiet(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	quietDID := "did:plc:aaa-quiet"
+	activeDID := "did:plc:zzz-active"
+
+	var order []string
+	var mu sync.Mutex
+	record := func(did string) http.HandlerFunc {
+		return func(writer http.ResponseWriter, request *http.Request) {
+			mu.Lock()
+			order = append(order, did)
+			mu.Unlock()
+			http.Error(writer, "done", http.StatusServiceUnavailable)
+		}
+	}
+	quietSrv := httptest.NewServer(record(quietDID))
+	t.Cleanup(quietSrv.Close)
+	activeSrv := httptest.NewServer(record(activeDID))
+	t.Cleanup(activeSrv.Close)
+
+	if err := db.UpsertOrigins(ctx, []store.Origin{
+		{DID: quietDID, Endpoint: quietSrv.URL},
+		{DID: activeDID, Endpoint: activeSrv.URL},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Mark quiet origin first (older LastAttemptAt), then active origin (newer LastAttemptAt).
+	if err := db.MarkOriginResult(ctx, quietDID, store.OriginOutcome{Status: store.OriginQuiet}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(5 * time.Millisecond)
+	if err := db.MarkOriginResult(ctx, activeDID, store.OriginOutcome{Status: store.OriginActive}); err != nil {
+		t.Fatal(err)
+	}
+
+	engine, err := New(Config{
+		Workers:         1,
+		IdleTimeout:     50 * time.Millisecond,
+		RevisitInterval: time.Millisecond, // both origins are due immediately
+		BackoffBase:     time.Hour,
+		BackoffMax:      time.Hour,
+		DIDResolver:     "https://plc.invalid",
+		AllowPrivate:    true,
+		Logger:          quietLogger(),
+	}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	slots := make(chan struct{}, 1)
+	slotFreed := make(chan struct{}, 1)
+	state := &engineState{visiting: map[string]bool{}, backoff: map[string]time.Time{}}
+	var wg sync.WaitGroup
+	engine.dispatch(ctx, slots, slotFreed, state, &wg)
+	wg.Wait()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != 1 || order[0] != activeDID {
+		t.Fatalf("first dispatched origin = %v, want [%s]", order, activeDID)
+	}
+}
+
 func mustCBOR(value any) []byte {
 	encoded, err := cbor.Marshal(value)
 	if err != nil {

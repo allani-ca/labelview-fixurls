@@ -459,8 +459,8 @@ func migrate(ctx context.Context, db *sql.DB, path string, cacheSizeMB int) erro
 	pragmas := fmt.Sprintf(
 		"%sPRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; "+
 			"PRAGMA temp_store = %s; PRAGMA cache_size = -%d; "+
-			"PRAGMA journal_size_limit = 67108864; PRAGMA wal_autocheckpoint = 4000; "+
-			"PRAGMA mmap_size = 268435456",
+			"PRAGMA journal_size_limit = 134217728; PRAGMA wal_autocheckpoint = 16000; "+
+			"PRAGMA mmap_size = 1073741824",
 		tempDirPragma, tempStore, cacheSizeMB*1024,
 	)
 	if _, err := db.ExecContext(ctx, pragmas); err != nil {

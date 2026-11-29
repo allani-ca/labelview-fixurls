@@ -46,9 +46,10 @@ const (
 	slingshotResolveServicePath = "/xrpc/com.bad-example.identity.resolveService"
 	atProtoLabelerServiceID     = "#atproto_labeler"
 	atProtoLabelerType          = "AtprotoLabeler"
-	originBatchMaxFrames        = 250
-	originBatchMaxEvents        = 1000
-	originBatchFlushDelay       = 250 * time.Millisecond
+	revisitInitialIdleTimeout   = 10 * time.Second
+	originBatchMaxFrames        = 2000
+	originBatchMaxEvents        = 5000
+	originBatchFlushDelay       = time.Second
 )
 
 type Config struct {
@@ -257,8 +258,14 @@ func (engine *Engine) dispatch(ctx context.Context, slots chan struct{}, slotFre
 		eligible = origins[:engine.config.MaxOrigins]
 		engine.deferOrigins(ctx, origins[engine.config.MaxOrigins:], state)
 	}
-	// Least recently visited first, so a long backlog cannot starve anyone.
+	// Prioritize pending and active backfills ahead of quiet/backoff revisits
+	// so periodic revisit waves cannot starve catching-up labelers. Within
+	// each tier, visit least recently attempted first for fairness.
 	sort.SliceStable(eligible, func(i, j int) bool {
+		pi, pj := schedulePriority(eligible[i].Status), schedulePriority(eligible[j].Status)
+		if pi != pj {
+			return pi < pj
+		}
 		if !eligible[i].LastAttemptAt.Equal(eligible[j].LastAttemptAt) {
 			return eligible[i].LastAttemptAt.Before(eligible[j].LastAttemptAt)
 		}
@@ -451,7 +458,11 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 
 	for visitCtx.Err() == nil {
 		now := time.Now()
-		wait := engine.config.IdleTimeout - now.Sub(lastActivityAt)
+		idleLimit := engine.config.IdleTimeout
+		if !receivedAny && (origin.Status == store.OriginQuiet || origin.Status == store.OriginBackoff) && idleLimit > revisitInitialIdleTimeout {
+			idleLimit = revisitInitialIdleTimeout
+		}
+		wait := idleLimit - now.Sub(lastActivityAt)
 		if wait <= 0 {
 			if err := flush(); err != nil {
 				return fail(fmt.Errorf("flush origin batch: %v", err)), nil
@@ -609,6 +620,18 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 // the latest upstream sequence reported by the relay registry.
 func behindKnownHead(cursor int64, knownUpstreamSeq *int64) bool {
 	return knownUpstreamSeq != nil && *knownUpstreamSeq > 0 && cursor < *knownUpstreamSeq
+}
+
+// schedulePriority places pending and active backfills ahead of periodic
+// quiet/backoff revisits so idle revisit waves cannot starve catching-up
+// labelers.
+func schedulePriority(status string) int {
+	switch status {
+	case store.OriginPending, store.OriginActive:
+		return 0
+	default:
+		return 1
+	}
 }
 
 // endpointFor picks the endpoint for one origin: the labeler's own DID

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/bluesky-social/indigo/api/atproto"
@@ -114,15 +115,26 @@ func (client *Client) subscribe(ctx context.Context, cursor int64, floor int64, 
 	defer connection.CloseNow()
 	connection.SetReadLimit(16 << 20)
 
+	var lastReadNano atomic.Int64
+	lastReadNano.Store(time.Now().UnixNano())
+
 	pingCtx, cancelPing := context.WithCancel(ctx)
 	pingDone := make(chan struct{})
 	go func() {
 		defer close(pingDone)
 		for wait(pingCtx, time.Minute) {
+			// Skip pings while frames are actively arriving: some relays or
+			// proxies do not answer client WebSocket pings on busy streams.
+			if time.Since(time.Unix(0, lastReadNano.Load())) < time.Minute {
+				continue
+			}
 			timeout, cancel := context.WithTimeout(pingCtx, 15*time.Second)
 			err := connection.Ping(timeout)
 			cancel()
 			if err != nil {
+				if time.Since(time.Unix(0, lastReadNano.Load())) < time.Minute {
+					continue
+				}
 				connection.CloseNow()
 				return
 			}
@@ -137,6 +149,7 @@ func (client *Client) subscribe(ctx context.Context, cursor int64, floor int64, 
 		if err != nil {
 			return advanced, err
 		}
+		lastReadNano.Store(time.Now().UnixNano())
 		if kind != websocket.MessageBinary {
 			return advanced, fmt.Errorf("%w: expected binary WebSocket message", ErrInvalidFrame)
 		}
