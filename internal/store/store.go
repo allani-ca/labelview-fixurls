@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -293,40 +295,6 @@ func registerSQLiteFuncs() {
 				), nil
 			},
 		)
-		_ = sqlite.RegisterDeterministicScalarFunction(
-			"labelview_time_sec", 1,
-			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-				s := valueAsString(args[0])
-				if s == "" {
-					return int64(0), nil
-				}
-				t, err := time.Parse(time.RFC3339Nano, s)
-				if err != nil {
-					return nil, err
-				}
-				return t.UTC().Unix(), nil
-			},
-		)
-		_ = sqlite.RegisterDeterministicScalarFunction(
-			"labelview_time_nsec", 1,
-			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-				s := valueAsString(args[0])
-				if s == "" {
-					return int64(0), nil
-				}
-				t, err := time.Parse(time.RFC3339Nano, s)
-				if err != nil {
-					return nil, err
-				}
-				return int64(t.UTC().Nanosecond()), nil
-			},
-		)
-		_ = sqlite.RegisterDeterministicScalarFunction(
-			"labelview_time_sub", 1,
-			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
-				return extractSubNano(valueAsString(args[0])), nil
-			},
-		)
 	})
 }
 
@@ -400,7 +368,7 @@ func OpenWithOptions(ctx context.Context, path string, opts Options) (*Store, er
 
 	// Keep transactions serialized and keep in-memory databases on one connection.
 	db.SetMaxOpenConns(1)
-	if err := migrate(ctx, db, opts.CacheSizeMB); err != nil {
+	if err := migrate(ctx, db, path, opts.CacheSizeMB); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -412,17 +380,30 @@ func OpenWithOptions(ctx context.Context, path string, opts Options) (*Store, er
 	}, nil
 }
 
-func migrate(ctx context.Context, db *sql.DB, cacheSizeMB int) error {
+func migrate(ctx context.Context, db *sql.DB, path string, cacheSizeMB int) error {
 	migrations, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
 		return err
 	}
+	// File-backed databases use temp_store = FILE so large index builds during
+	// schema migrations spill merge sorts to disk instead of exhausting RAM.
+	// Place temp files alongside the database when SQLITE_TMPDIR is unset so
+	// read-only root filesystems stay writable.
+	tempStore := "MEMORY"
+	var tempDirPragma string
+	if path != "" && path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		tempStore = "FILE"
+		if os.Getenv("SQLITE_TMPDIR") == "" {
+			dir := filepath.Dir(path)
+			tempDirPragma = fmt.Sprintf("PRAGMA temp_store_directory = '%s'; ", strings.ReplaceAll(dir, "'", "''"))
+		}
+	}
 	pragmas := fmt.Sprintf(
-		"PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; "+
-			"PRAGMA temp_store = MEMORY; PRAGMA cache_size = -%d; "+
+		"%sPRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; "+
+			"PRAGMA temp_store = %s; PRAGMA cache_size = -%d; "+
 			"PRAGMA journal_size_limit = 67108864; PRAGMA wal_autocheckpoint = 4000; "+
 			"PRAGMA mmap_size = 268435456",
-		cacheSizeMB*1024,
+		tempDirPragma, tempStore, cacheSizeMB*1024,
 	)
 	if _, err := db.ExecContext(ctx, pragmas); err != nil {
 		return fmt.Errorf("configure SQLite database: %w", err)

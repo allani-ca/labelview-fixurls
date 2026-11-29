@@ -44,13 +44,29 @@ INSERT INTO label_events_v7 (
 SELECT
     id, sequence, upstream_sequence, batch_position, labeler_id,
     subject_uri, subject_cid, value, negated,
-    labelview_time_sec(created_at),
-    labelview_time_nsec(created_at),
-    labelview_time_sub(created_key),
-    CASE WHEN expires_at != '' THEN labelview_time_sec(expires_at) ELSE NULL END,
-    CASE WHEN expires_at != '' THEN labelview_time_nsec(expires_at) ELSE 0 END,
-    labelview_time_sec(received_at),
-    labelview_time_nsec(received_at),
+    CASE WHEN created_at != '' THEN unixepoch(substr(created_at, 1, 19)) ELSE 0 END,
+    CASE
+        WHEN substr(created_at, 20, 1) = '.'
+        THEN CAST(substr(rtrim(substr(created_at, 21), 'Z') || '000000000', 1, 9) AS INTEGER)
+        ELSE 0
+    END,
+    CASE
+        WHEN instr(created_key, '.') > 0 AND length(created_key) - instr(created_key, '.') > 9
+        THEN rtrim(substr(created_key, instr(created_key, '.') + 10), '0')
+        ELSE ''
+    END,
+    CASE WHEN expires_at != '' THEN unixepoch(substr(expires_at, 1, 19)) ELSE NULL END,
+    CASE
+        WHEN expires_at != '' AND substr(expires_at, 20, 1) = '.'
+        THEN CAST(substr(rtrim(substr(expires_at, 21), 'Z') || '000000000', 1, 9) AS INTEGER)
+        ELSE 0
+    END,
+    CASE WHEN received_at != '' THEN unixepoch(substr(received_at, 1, 19)) ELSE 0 END,
+    CASE
+        WHEN substr(received_at, 20, 1) = '.'
+        THEN CAST(substr(rtrim(substr(received_at, 21), 'Z') || '000000000', 1, 9) AS INTEGER)
+        ELSE 0
+    END,
     signature, raw_cbor, via, canonical_hash
 FROM label_events;
 

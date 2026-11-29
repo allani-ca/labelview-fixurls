@@ -52,8 +52,8 @@ func TestOpenConfiguresSQLitePragmas(t *testing.T) {
 	if err := db.db.QueryRowContext(ctx, "PRAGMA temp_store").Scan(&tempStore); err != nil {
 		t.Fatal(err)
 	}
-	if strings.ToLower(journalMode) != "wal" || synchronous != 1 || tempStore != 2 {
-		t.Fatalf("pragmas = journal_mode=%q synchronous=%d temp_store=%d, want wal/1/2",
+	if strings.ToLower(journalMode) != "wal" || synchronous != 1 || tempStore != 1 {
+		t.Fatalf("pragmas = journal_mode=%q synchronous=%d temp_store=%d, want wal/1/1",
 			journalMode, synchronous, tempStore)
 	}
 }
