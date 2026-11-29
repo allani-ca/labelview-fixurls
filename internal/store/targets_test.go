@@ -271,7 +271,7 @@ func TestListActiveTargetsQueryPlan(t *testing.T) {
 	ctx := context.Background()
 	db := openTestStore(t, ":memory:")
 
-	checkPlan := func(name, query string, wantIndex string, args ...any) {
+	checkPlan := func(name, query string, wantIndexes []string, args ...any) {
 		t.Helper()
 		rows, err := db.db.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
 		if err != nil {
@@ -288,8 +288,10 @@ func TestListActiveTargetsQueryPlan(t *testing.T) {
 			details = append(details, detail)
 		}
 		joined := strings.Join(details, " | ")
-		if !strings.Contains(joined, wantIndex) {
-			t.Fatalf("%s: query plan %q does not use index %q", name, joined, wantIndex)
+		for _, wantIndex := range wantIndexes {
+			if !strings.Contains(joined, wantIndex) {
+				t.Fatalf("%s: query plan %q does not use index %q", name, joined, wantIndex)
+			}
 		}
 		if strings.Contains(joined, "USE TEMP B-TREE") {
 			t.Fatalf("%s: query plan uses temp B-tree sort: %q", name, joined)
@@ -301,17 +303,17 @@ func TestListActiveTargetsQueryPlan(t *testing.T) {
 
 	checkPlan("accounts_branch", `
 		SELECT account_did, latest_sec, latest_nsec, latest_sub, id
-		FROM account_label_state
+		FROM account_label_state INDEXED BY account_label_state_active
 		WHERE labeler_id = ? AND value = ?
 		  AND active_until_sec IS NOT NULL
 		  AND (active_until_sec > ? OR (active_until_sec = ? AND active_until_nsec > ?))
 		ORDER BY latest_sec DESC, latest_nsec DESC, latest_sub DESC, id DESC
 		LIMIT 51`,
-		"account_label_state_active", 1, "spam", 1000, 1000, 0)
+		[]string{"account_label_state_active"}, 1, "spam", 1000, 1000, 0)
 
 	checkPlan("records_branch", `
 		SELECT e.subject_uri, e.subject_cid, e.created_sec, e.created_nsec, e.created_sub, e.id
-		FROM label_events e
+		FROM label_events e INDEXED BY label_events_record_applications
 		WHERE e.labeler_id = ? AND e.value = ?
 		  AND e.negated = 0
 		  AND e.subject_uri GLOB 'at://*/*/*'
@@ -322,7 +324,7 @@ func TestListActiveTargetsQueryPlan(t *testing.T) {
 		  AND instr(e.subject_uri, '?') = 0
 		  AND (e.expires_sec IS NULL OR e.expires_sec > ? OR (e.expires_sec = ? AND e.expires_nsec > ?))
 		  AND NOT EXISTS (
-		      SELECT 1 FROM label_events newer
+		      SELECT 1 FROM label_events newer INDEXED BY label_events_subject_created
 		      WHERE newer.subject_uri = e.subject_uri
 		        AND newer.created_sec >= e.created_sec
 		        AND newer.labeler_id = e.labeler_id
@@ -333,5 +335,5 @@ func TestListActiveTargetsQueryPlan(t *testing.T) {
 		  )
 		ORDER BY e.created_sec DESC, e.created_nsec DESC, e.created_sub DESC, e.id DESC
 		LIMIT 51`,
-		"label_events_record_applications", 1, "spam", 1000, 1000, 0)
+		[]string{"label_events_record_applications", "label_events_subject_created"}, 1, "spam", 1000, 1000, 0)
 }

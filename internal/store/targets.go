@@ -151,7 +151,7 @@ func (s *Store) listActiveAccountTargets(
 	limit int,
 ) ([]targetCandidate, error) {
 	stmt := `SELECT account_did, latest_sec, latest_nsec, latest_sub, id
-		FROM account_label_state
+		FROM account_label_state INDEXED BY account_label_state_active
 		WHERE labeler_id = ? AND value = ?
 		  AND active_until_sec IS NOT NULL
 		  AND (active_until_sec > ? OR (active_until_sec = ? AND active_until_nsec > ?))`
@@ -210,7 +210,7 @@ func (s *Store) listActiveRecordTargets(
 	limit int,
 ) ([]targetCandidate, error) {
 	stmt := `SELECT e.subject_uri, e.subject_cid, e.created_sec, e.created_nsec, e.created_sub, e.id
-		FROM label_events e
+		FROM label_events e INDEXED BY label_events_record_applications
 		WHERE e.labeler_id = ? AND e.value = ?
 		  AND e.negated = 0
 		  AND e.subject_uri GLOB 'at://*/*/*'
@@ -242,7 +242,7 @@ func (s *Store) listActiveRecordTargets(
 		}
 	}
 	stmt += ` AND NOT EXISTS (
-			SELECT 1 FROM label_events newer
+			SELECT 1 FROM label_events newer INDEXED BY label_events_subject_created
 			WHERE newer.subject_uri = e.subject_uri
 			  AND newer.created_sec >= e.created_sec
 			  AND newer.labeler_id = e.labeler_id
