@@ -142,6 +142,29 @@ func (s *Store) ListActiveTargets(ctx context.Context, query TargetQuery) ([]Act
 	return items, nil, nil
 }
 
+// Choose the newest still-applicable application. The newest historical event
+// can instead be a removal on the other subject. Each branch uses its own
+// application-time index so the returned timestamp is also the pagination key.
+const activeAccountTargetQuery = `WITH states AS NOT MATERIALIZED (
+	SELECT *,
+		(did_until_sec, did_until_nsec) > (?3, ?4) AS did_active,
+		(profile_until_sec, profile_until_nsec) > (?3, ?4) AND EXISTS (
+			SELECT 1 FROM label_events e JOIN labeled_records r ON r.uri = e.subject_uri
+			WHERE e.id = account_label_state.profile_event_id AND r.deleted = 0
+			  AND (e.subject_cid = '' OR r.cid = e.subject_cid)
+		) AS profile_active
+	FROM account_label_state WHERE labeler_id = ?1 AND value = ?2
+)
+SELECT account_did, latest_sec, latest_nsec, latest_sub, id FROM (
+	SELECT account_did, did_sec AS latest_sec, did_nsec AS latest_nsec, did_sub AS latest_sub, id
+	FROM states WHERE did_until_sec IS NOT NULL AND did_active
+	  AND (profile_active IS NOT TRUE OR (did_sec, did_nsec, did_sub) >= (profile_sec, profile_nsec, profile_sub))
+	UNION ALL
+	SELECT account_did, profile_sec, profile_nsec, profile_sub, id
+	FROM states WHERE profile_until_sec IS NOT NULL AND profile_active
+	  AND (did_active IS NOT TRUE OR (profile_sec, profile_nsec, profile_sub) > (did_sec, did_nsec, did_sub))
+) WHERE 1=1`
+
 func (s *Store) listActiveAccountTargets(
 	ctx context.Context,
 	issuer int64,
@@ -150,12 +173,8 @@ func (s *Store) listActiveAccountTargets(
 	before TargetPosition,
 	limit int,
 ) ([]targetCandidate, error) {
-	stmt := `SELECT account_did, latest_sec, latest_nsec, latest_sub, id
-		FROM account_label_state INDEXED BY account_label_state_active
-		WHERE labeler_id = ? AND value = ?
-		  AND active_until_sec IS NOT NULL
-		  AND (active_until_sec > ? OR (active_until_sec = ? AND active_until_nsec > ?))`
-	args := []any{issuer, value, nowSec, nowSec, nowNsec}
+	stmt := activeAccountTargetQuery
+	args := []any{issuer, value, nowSec, nowNsec}
 	if before.ID > 0 {
 		if before.Kind == TargetKindAccount {
 			stmt += " AND (latest_sec, latest_nsec, latest_sub, id) < (?, ?, ?, ?)"

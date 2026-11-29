@@ -194,10 +194,19 @@ func TestListActiveTargetsModelProperty(t *testing.T) {
 			want := map[wantKey]time.Time{}
 			if f.incAcct {
 				for did, st := range acctModel {
-					status, _ := st.resolve(now)
-					if status == AccountLabelActive {
-						sec, nsec, _ := st.latest()
-						want[wantKey{subject: did}] = time.Unix(sec, nsec).UTC()
+					for _, target := range []struct {
+						present bool
+						event   refTargetEvent
+					}{{st.hasDID, st.did}, {st.hasProf, st.prof}} {
+						e := target.event
+						if !target.present || e.negated || (e.expiresAt != nil && !e.expiresAt.After(now)) {
+							continue
+						}
+						key := wantKey{subject: did}
+						applied := time.Unix(e.sec, e.nsec).UTC()
+						if applied.After(want[key]) {
+							want[key] = applied
+						}
 					}
 				}
 			}
@@ -301,15 +310,9 @@ func TestListActiveTargetsQueryPlan(t *testing.T) {
 		}
 	}
 
-	checkPlan("accounts_branch", `
-		SELECT account_did, latest_sec, latest_nsec, latest_sub, id
-		FROM account_label_state INDEXED BY account_label_state_active
-		WHERE labeler_id = ? AND value = ?
-		  AND active_until_sec IS NOT NULL
-		  AND (active_until_sec > ? OR (active_until_sec = ? AND active_until_nsec > ?))
-		ORDER BY latest_sec DESC, latest_nsec DESC, latest_sub DESC, id DESC
-		LIMIT 51`,
-		[]string{"account_label_state_active"}, 1, "spam", 1000, 1000, 0)
+	checkPlan("accounts_branch", activeAccountTargetQuery+
+		" ORDER BY latest_sec DESC, latest_nsec DESC, latest_sub DESC, id DESC LIMIT 51",
+		[]string{"account_label_did_applications", "account_label_profile_applications"}, 1, "spam", 1000, 0)
 
 	checkPlan("records_branch", `
 		SELECT e.subject_uri, e.subject_cid, e.created_sec, e.created_nsec, e.created_sub, e.id
@@ -336,4 +339,60 @@ func TestListActiveTargetsQueryPlan(t *testing.T) {
 		ORDER BY e.created_sec DESC, e.created_nsec DESC, e.created_sub DESC, e.id DESC
 		LIMIT 51`,
 		[]string{"label_events_record_applications", "label_events_subject_created"}, 1, "spam", 1000, 1000, 0)
+}
+
+func TestActiveTargetsAfterDIDRemovalChecksProfileVersion(t *testing.T) {
+	ctx := context.Background()
+	db, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const did = "did:plc:recipient"
+	const profile = "at://" + did + "/app.bsky.actor.profile/self"
+	const issuer = "did:plc:labeler"
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	query := TargetQuery{LabelerDID: issuer, Value: "harassment", Now: now}
+	apply := func(seq int64, subject, cid string, removed bool) {
+		t.Helper()
+		event := Event{LabelerDID: issuer, SubjectURI: subject, SubjectCID: cid, Value: query.Value,
+			CreatedAt: now.Add(time.Duration(seq) * time.Millisecond), Negated: removed}
+		if err := db.ApplyFrame(ctx, Frame{Sequence: seq, ReceivedAt: now, Events: []Event{event}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(applicationSeq int64) {
+		t.Helper()
+		items, _, err := db.ListActiveTargets(ctx, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applicationSeq == 0 {
+			if len(items) != 0 {
+				t.Fatalf("unexpected active targets: %v", items)
+			}
+			return
+		}
+		wantTime := now.Add(time.Duration(applicationSeq) * time.Millisecond)
+		if len(items) != 1 || items[0].Subject != did || !items[0].LatestActivityAt.Equal(wantTime) {
+			t.Fatalf("want application at %s, got %v", wantTime, items)
+		}
+	}
+	enrich := func(cid string) {
+		t.Helper()
+		if err := db.SaveRecordLookups(ctx, []RecordLookupResult{{URI: profile, Status: RecordLookupLive, CID: cid, Next: now}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(1, profile, "original", false)
+	apply(2, did, "", false)
+	check(2)
+	apply(3, did, "", true)
+	check(0)
+	enrich("original")
+	check(1)
+	enrich("replacement")
+	check(0)
+	apply(4, profile, "", false)
+	check(4)
 }

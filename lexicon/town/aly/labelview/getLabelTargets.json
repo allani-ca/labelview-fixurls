@@ -100,7 +100,7 @@
         "latestActivityAt": {
           "type": "string",
           "format": "datetime",
-          "description": "Creation timestamp of the latest mirrored label activity for this target."
+          "description": "Creation timestamp of the newest indexed application that is still active on this target."
         }
       }
     }

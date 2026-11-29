@@ -89,7 +89,7 @@ Errors: `InvalidRequest` (`400` or `405`), `InvalidCursor` (`400`), `InternalSer
 
 ### `GET /xrpc/town.aly.labelview.getLabelTargets`
 
-Lists currently active targets (accounts and/or records across any AT Protocol collection) for an issuer DID and exact label value, ordered newest activity first. Account DIDs and `app.bsky.actor.profile/self` records resolve removals and expirations independently before combining into one account DID row; all other record AT-URIs retain their original URI and optional version `subjectCid` (with removals and expirations resolved per `(subject_uri, subject_cid)` version).
+Lists active targets for one issuer and label value across accounts and all record collections. Results are ordered by the creation time of the most recent still-active application. The account DID and its profile record resolve removals and expirations independently. If either still has the label, the account appears once. A version-specific profile label qualifies only when its CID matches the indexed profile version. Other record targets retain their AT-URI and optional version CID. Their removals and expirations resolve per URI and CID.
 
 Parameters:
 
