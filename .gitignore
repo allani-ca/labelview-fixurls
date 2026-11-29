@@ -4,3 +4,6 @@
 /labelview.db-wal
 /result
 /result-*
+/web/node_modules
+/web/dist
+/internal/httpapi/ui/assets

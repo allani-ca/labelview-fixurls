@@ -187,6 +187,10 @@ func (reader failingReader) State(context.Context) (store.State, error) {
 	return reader.state, reader.err
 }
 
+func (reader failingReader) Stats(context.Context) (store.Stats, error) {
+	return store.Stats{Relay: reader.state}, reader.err
+}
+
 func request(handler http.Handler, method, path string) *httptest.ResponseRecorder {
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, httptest.NewRequest(method, path, nil))
@@ -531,5 +535,35 @@ func TestSingleflightCoalescingAndCacheHeaders(t *testing.T) {
 	}
 	if cc := request(handler, http.MethodGet, "/xrpc/"+httpapi.GetLabelerValuesNSID+"?labeler=bad").Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("error Cache-Control = %q, want no-store", cc)
+	}
+}
+
+func TestUIAndStatsEndpoints(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	handler := httpapi.New(db)
+
+	// Root serves embedded HTML UI.
+	root := request(handler, http.MethodGet, "/")
+	if root.Code != http.StatusOK || !strings.Contains(root.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("GET / = %d %v", root.Code, root.Header())
+	}
+	// Unknown paths still return JSON 404.
+	expectError(t, handler, http.MethodGet, "/nowhere", http.StatusNotFound, "not_found")
+	// /stats returns live JSON summary with public caching.
+	statsRes := request(handler, http.MethodGet, "/stats")
+	if statsRes.Code != http.StatusOK || !strings.HasPrefix(statsRes.Header().Get("Cache-Control"), "public, ") {
+		t.Fatalf("GET /stats = %d %v %s", statsRes.Code, statsRes.Header(), statsRes.Body)
+	}
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(statsRes.Body.Bytes(), &body); err != nil || body.Status != "ok" {
+		t.Fatalf("/stats body = %s, err=%v", statsRes.Body, err)
 	}
 }

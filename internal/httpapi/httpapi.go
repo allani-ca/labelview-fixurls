@@ -56,6 +56,7 @@ type Reader interface {
 	GetOrigin(context.Context, string) (store.Origin, bool, error)
 	ListOrigins(context.Context, store.OriginQuery) (store.OriginPage, error)
 	State(context.Context) (store.State, error)
+	Stats(context.Context) (store.Stats, error)
 }
 
 type api struct {
@@ -65,12 +66,12 @@ type api struct {
 
 func New(reader Reader) http.Handler {
 	api := api{reader: reader, coalescer: newResponseCoalescer()}
+	ui := uiHandler()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", operationalRead(api.health))
+	mux.HandleFunc("/stats", operationalRead(api.stats))
 	mux.HandleFunc("/xrpc/{method}", publicRead(api.serveXRPC))
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found")
-	})
+	mux.Handle("/", ui)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Cache-Control", "no-store")

@@ -273,3 +273,37 @@ func TestUpgradeFromV1(t *testing.T) {
 		t.Fatalf("upgraded events = %+v, %v", page, err)
 	}
 }
+
+func TestStatsAggregation(t *testing.T) {
+	ctx := context.Background()
+	db := openTestStore(t, ":memory:")
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	if err := db.UpsertLabelers(ctx, []Labeler{{DID: "did:plc:lbl1", Endpoint: "https://lbl1.example", Enabled: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertOrigins(ctx, []Origin{{DID: "did:plc:lbl1", Endpoint: "https://lbl1.example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := db.ApplyOriginFrame(ctx, OriginFrame{
+		DID: "did:plc:lbl1", Seq: 1, ReceivedAt: base,
+		Events: []Event{
+			{UpstreamSequence: 1, BatchPosition: 0, LabelerDID: "did:plc:lbl1", SubjectURI: "did:plc:u1", Value: "spam", CreatedAt: base},
+			{UpstreamSequence: 1, BatchPosition: 1, LabelerDID: "did:plc:lbl1", SubjectURI: "did:plc:u1", Value: "spam", Negated: true, CreatedAt: base.Add(time.Minute)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := db.Stats(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.RegisteredLabelers != 1 || st.EnabledLabelers != 1 ||
+		st.TotalAppliedEvents != 1 || st.TotalNegatedEvents != 1 ||
+		st.TotalLabelerValues != 1 || st.UniqueValueNames != 1 ||
+		st.OriginLabelsApplied != 2 ||
+		len(st.TopLabelers) != 1 || st.TopLabelers[0].DID != "did:plc:lbl1" ||
+		len(st.TopValues) != 1 || st.TopValues[0].Value != "spam" {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+}

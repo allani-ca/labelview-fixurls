@@ -7,6 +7,7 @@
     programs.prettier = {
       enable = true;
       includes = ["*.md" "*.json" "*.yml" "*.yaml"];
+      excludes = ["web/package-lock.json"];
     };
   };
 }

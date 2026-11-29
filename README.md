@@ -27,6 +27,8 @@ All query methods live under `/xrpc/` in the `town.aly.labelview` namespace (Lex
 | `GET /xrpc/town.aly.labelview.getLabelers`        | Paginated directory of mirrored labelers in ascending DID order                                                               |
 | `GET /xrpc/town.aly.labelview.getLabeler`         | Registry metadata for a single labeler DID                                                                                    |
 | `GET /xrpc/town.aly.labelview.getOriginBackfill`  | Per-labeler origin backfill status, coverage, and provenance                                                                  |
+| `GET /`                                           | Built-in SolidJS dashboard visualizing live backfill coverage, top labelers, label values, and quick lookups                  |
+| `GET /stats`                                      | Lightweight JSON summary of mirrored label totals, backfill status breakdown, active origins, and top labelers/values         |
 | `GET /healthz`                                    | Operational health, relay cursor, replay gaps, and quarantine counts                                                          |
 
 ### Example queries
