@@ -16,11 +16,12 @@ import (
 )
 
 const (
-	labelerDID            = "did:plc:labeler"
-	getLabelerPath        = "/xrpc/town.aly.labelview.getLabeler"
-	getLabelersPath       = "/xrpc/town.aly.labelview.getLabelers"
-	getLabeledPostsPath   = "/xrpc/town.aly.labelview.getLabeledPosts"
-	getOriginBackfillPath = "/xrpc/town.aly.labelview.getOriginBackfill"
+	labelerDID             = "did:plc:labeler"
+	getLabelerPath         = "/xrpc/town.aly.labelview.getLabeler"
+	getLabelersPath        = "/xrpc/town.aly.labelview.getLabelers"
+	getLabeledRecordsPath  = "/xrpc/town.aly.labelview.getLabeledRecords"
+	getRepoCollectionsPath = "/xrpc/town.aly.labelview.getRepoCollections"
+	getOriginBackfillPath  = "/xrpc/town.aly.labelview.getOriginBackfill"
 )
 
 func TestXRPCTransportAndHealth(t *testing.T) {
@@ -126,8 +127,9 @@ func TestGetOriginBackfillHistoryBasisAndSingleLookup(t *testing.T) {
 	expectXRPCError(t, handler, http.MethodGet, getOriginBackfillPath+"?origin=did:plc:start&limit=1", http.StatusBadRequest, "InvalidRequest")
 	expectXRPCError(t, handler, http.MethodGet, getOriginBackfillPath+"?origin=did:plc:start&cursor=x", http.StatusBadRequest, "InvalidRequest")
 	expectXRPCError(t, handler, http.MethodGet, getLabelerPath+"?labeler=did:plc:missing", http.StatusNotFound, "LabelerNotFound")
-	// Regression: repeated cursor parameter on getLabeledPosts returns InvalidRequest.
-	expectXRPCError(t, handler, http.MethodGet, getLabeledPostsPath+"?author=did:plc:start&cursor=a&cursor=b", http.StatusBadRequest, "InvalidRequest")
+	// Regression: repeated cursor parameter on getLabeledRecords returns InvalidRequest.
+	expectXRPCError(t, handler, http.MethodGet, getLabeledRecordsPath+"?did=did:plc:start&cursor=a&cursor=b", http.StatusBadRequest, "InvalidRequest")
+	expectXRPCError(t, handler, http.MethodGet, getRepoCollectionsPath+"?did=bad-did", http.StatusBadRequest, "InvalidRequest")
 }
 
 type failingReader struct {
@@ -144,8 +146,12 @@ func (reader failingReader) ListLabelers(context.Context, store.LabelerQuery) (s
 	return store.LabelerPage{}, reader.err
 }
 
-func (reader failingReader) ListLabeledPosts(context.Context, string, store.PostPosition, int) ([]store.IndexedPost, *store.PostPosition, error) {
+func (reader failingReader) ListLabeledRecords(context.Context, store.RecordQuery) ([]store.IndexedRecord, *store.RecordPosition, error) {
 	return nil, nil, reader.err
+}
+
+func (reader failingReader) ListRepoCollections(context.Context, string, bool) ([]store.CollectionCount, error) {
+	return nil, reader.err
 }
 
 func (reader failingReader) ListEvents(context.Context, store.EventQuery) (store.EventPage, error) {

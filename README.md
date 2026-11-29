@@ -2,47 +2,55 @@
 
 A lightweight mini-AppView for [AT Protocol](https://atproto.com) labels.
 
-`labelview` mirrors live label events from the community labeler relay, backfills historical streams directly from individual labelers beyond the relay's retention window, indexes labeled posts via [Slingshot](https://slingshot.microcosm.blue), and serves a public read-only XRPC API over a single pure-Go SQLite database.
+`labelview` mirrors live label events from the community labeler relay, backfills historical streams directly from individual labelers beyond the relay's retention window, indexes labeled records across **every** AT Protocol lexicon with zero lag (enriched asynchronously via [Slingshot](https://slingshot.microcosm.blue)), and serves a public read-only XRPC API over a single pure-Go SQLite database.
 
 ## Features
 
 - **Live relay mirroring:** Consumes `community.labeler.sync.subscribeLabelers` and `community.labeler.sync.getLabelers` with durable cursors, explicit replay-gap accounting, and malformed-frame quarantine.
 - **Network-wide origin backfill:** Discovers labelers from both the relay registry and `#service` declarations, resolves `AtprotoLabeler` endpoints via Slingshot or DID documents (`did:plc` / `did:web`), and drains each labeler's `com.atproto.label.subscribeLabels` stream with fair scheduling and strict outbound SSRF guards.
-- **Reverse lookups ("backlinks" for labels):** Query all label applications and negations targeting any record AT-URI (such as a post) or account DID (including its `app.bsky.actor.profile/self` record) across every indexed labeler, and list an author's labeled posts ordered by post creation time.
+- **Constellation-style reverse lookups across all lexicons:** Query all label applications and negations targeting any record AT-URI or account DID (`getSubjectEvents`, with repeatable `labeler` filters and `reverse` order), discover labeled collections for a repository (`getRepoCollections`), and list every labeled record owned by a repository across posts, lists, feeds, starter packs, profiles, and third-party lexicons (`getLabeledRecords`) with zero ingest lag.
 - **Compact, single-file SQLite storage:** Pure-Go (`CGO_ENABLED=0`) SQLite in WAL mode with interned labeler IDs, 16-byte canonical deduplication hashes across relay and origin ingest, optional raw CBOR retention (`-store-raw-cbor=false`), and automatic Goose migrations.
 
 ## XRPC API
 
 All query methods live under `/xrpc/` in the `town.aly.labelview` namespace (Lexicons in [`lexicon/town/aly/labelview/`](lexicon/town/aly/labelview/)), accept `GET` / `HEAD` / `OPTIONS`, and return `Access-Control-Allow-Origin: *` and `Cache-Control: no-store`.
 
-| Endpoint                                         | Description                                                                                                |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------- |
-| `GET /xrpc/town.aly.labelview.getSubjectEvents`  | Reverse lookup: all label events (newest first) for a post/record AT-URI or account DID (+ profile record) |
-| `GET /xrpc/town.aly.labelview.getLabeledPosts`   | List distinct labeled posts for an author DID ordered by post creation time                                |
-| `GET /xrpc/town.aly.labelview.getLabelerEvents`  | Paginated label event history for one labeler DID (newest first)                                           |
-| `GET /xrpc/town.aly.labelview.getLabelers`       | Paginated directory of mirrored labelers in ascending DID order                                            |
-| `GET /xrpc/town.aly.labelview.getLabeler`        | Registry metadata for a single labeler DID                                                                 |
-| `GET /xrpc/town.aly.labelview.getOriginBackfill` | Per-labeler origin backfill status, coverage, and provenance                                               |
-| `GET /healthz`                                   | Operational health, relay cursor, replay gaps, and quarantine counts                                       |
+| Endpoint                                          | Description                                                                                                                   |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `GET /xrpc/town.aly.labelview.getSubjectEvents`   | Reverse lookup: all label events for a record AT-URI or account DID (+ profile record), with optional `labeler` & `reverse`   |
+| `GET /xrpc/town.aly.labelview.getLabeledRecords`  | List distinct labeled records for a repository `did` (optional `collection`, `includeDeleted`, `reverse`) across all lexicons |
+| `GET /xrpc/town.aly.labelview.getRepoCollections` | Summarize per-collection labeled record counts for a repository `did` (optional `includeDeleted`)                             |
+| `GET /xrpc/town.aly.labelview.getLabelerEvents`   | Paginated label event history for one labeler DID (newest first)                                                              |
+| `GET /xrpc/town.aly.labelview.getLabelers`        | Paginated directory of mirrored labelers in ascending DID order                                                               |
+| `GET /xrpc/town.aly.labelview.getLabeler`         | Registry metadata for a single labeler DID                                                                                    |
+| `GET /xrpc/town.aly.labelview.getOriginBackfill`  | Per-labeler origin backfill status, coverage, and provenance                                                                  |
+| `GET /healthz`                                    | Operational health, relay cursor, replay gaps, and quarantine counts                                                          |
 
 ### Example queries
 
-Find every label (and negation) attached to a specific post:
+Find every label (and negation) attached to a specific post, list, or any other AT-URI:
 
 ```sh
 curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getSubjectEvents?subject=at://did:plc:ewvi7nxzyoun6zhxrhs64oiz/app.bsky.feed.post/3k2yihcrp6f2c"
 ```
 
-Find every label targeting an account DID (and its `app.bsky.actor.profile/self` record):
+Find labels targeting an account DID (and its `app.bsky.actor.profile/self` record), optionally filtered to specific labelers:
 
 ```sh
-curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getSubjectEvents?subject=did:plc:ewvi7nxzyoun6zhxrhs64oiz"
+curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getSubjectEvents?subject=did:plc:ewvi7nxzyoun6zhxrhs64oiz&labeler=did:plc:ar7c4by46qjdydhdevvrndac"
 ```
 
-List an author's labeled posts newest-first:
+Discover which collections have labeled records for a repository:
 
 ```sh
-curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getLabeledPosts?author=did:plc:ewvi7nxzyoun6zhxrhs64oiz&limit=25"
+curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getRepoCollections?did=did:plc:ewvi7nxzyoun6zhxrhs64oiz"
+```
+
+List labeled records for a repository across all collections (or filter by `collection`):
+
+```sh
+curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getLabeledRecords?did=did:plc:ewvi7nxzyoun6zhxrhs64oiz&limit=25"
+curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getLabeledRecords?did=did:plc:ewvi7nxzyoun6zhxrhs64oiz&collection=app.bsky.graph.list"
 ```
 
 Inspect origin backfill progress:
@@ -69,7 +77,7 @@ CGO_ENABLED=0 go build -o labelview ./cmd/labelview
   -db ./labelview.db \
   -addr :8080 \
   -slingshot-url https://slingshot.microcosm.blue \
-  -post-resolver https://slingshot.microcosm.blue
+  -record-resolver https://slingshot.microcosm.blue
 ```
 
 ### Run the OCI container
@@ -85,7 +93,7 @@ docker run -d \
   -p 8080:8080 \
   -v "$PWD/data:/data" \
   -e LABELVIEW_SLINGSHOT_URL=https://slingshot.microcosm.blue \
-  -e LABELVIEW_POST_RESOLVER=https://slingshot.microcosm.blue \
+  -e LABELVIEW_RECORD_RESOLVER=https://slingshot.microcosm.blue \
   ghcr.io/alyraffauf/labelview:latest
 ```
 
@@ -110,13 +118,13 @@ nix flake check
 
 ## Documentation
 
-- [Operations guide](docs/operations.md) — container deployment, volume permissions, backfill rollout tuning, post reindexing, backups, and failure recovery.
+- [Operations guide](docs/operations.md) — container deployment, volume permissions, backfill rollout tuning, record reindexing, backups, and failure recovery.
 - [Reference](docs/reference.md) — complete CLI flags, environment variables, XRPC schemas, storage semantics, and outbound network safety policy.
 
 ## Credits
 
 - [Community Labeler Relay](https://github.com/skywatch-bsky/labeler-relay) (`https://relay.labeler.community`) by Skywatch and AT Protocol community contributors for aggregating, discovering, and rebroadcasting decentralized labeler streams.
-- [Microcosm](https://microcosm.blue) and [Slingshot](https://slingshot.microcosm.blue) for `blue.microcosm.repo.getRecordByUri` and `com.bad-example.identity.resolveService`, making fast labeled-post and labeler-service resolution practical without hammering upstream PDSes or PLC directories.
+- [Microcosm](https://microcosm.blue) — [Slingshot](https://slingshot.microcosm.blue) for `blue.microcosm.repo.getRecordByUri` and `com.bad-example.identity.resolveService`, and [Constellation](https://constellation.microcosm.blue) for inspiring the lexicon-agnostic backlinks and record-locator API design.
 - Built on the [AT Protocol](https://atproto.com) ecosystem, [`indigo`](https://github.com/bluesky-social/indigo), [`modernc.org/sqlite`](https://gitlab.com/cznic/sqlite), [`coder/websocket`](https://github.com/coder/websocket), [`fxamacker/cbor`](https://github.com/fxamacker/cbor), [`pressly/goose`](https://github.com/pressly/goose), and [`pgregory.net/rapid`](https://github.com/flyingmutant/rapid).
 
 ## License

@@ -23,12 +23,13 @@ import (
 
 // XRPC query method NSIDs implemented by this service.
 const (
-	GetSubjectEventsNSID  = "town.aly.labelview.getSubjectEvents"
-	GetLabeledPostsNSID   = "town.aly.labelview.getLabeledPosts"
-	GetLabelerNSID        = "town.aly.labelview.getLabeler"
-	GetLabelersNSID       = "town.aly.labelview.getLabelers"
-	GetLabelerEventsNSID  = "town.aly.labelview.getLabelerEvents"
-	GetOriginBackfillNSID = "town.aly.labelview.getOriginBackfill"
+	GetSubjectEventsNSID   = "town.aly.labelview.getSubjectEvents"
+	GetLabeledRecordsNSID  = "town.aly.labelview.getLabeledRecords"
+	GetRepoCollectionsNSID = "town.aly.labelview.getRepoCollections"
+	GetLabelerNSID         = "town.aly.labelview.getLabeler"
+	GetLabelersNSID        = "town.aly.labelview.getLabelers"
+	GetLabelerEventsNSID   = "town.aly.labelview.getLabelerEvents"
+	GetOriginBackfillNSID  = "town.aly.labelview.getOriginBackfill"
 )
 
 const (
@@ -40,7 +41,8 @@ func validDID(value string) bool { _, err := syntax.ParseDID(value); return err 
 
 // Reader is the storage the API serves.
 type Reader interface {
-	ListLabeledPosts(context.Context, string, store.PostPosition, int) ([]store.IndexedPost, *store.PostPosition, error)
+	ListLabeledRecords(context.Context, store.RecordQuery) ([]store.IndexedRecord, *store.RecordPosition, error)
+	ListRepoCollections(context.Context, string, bool) ([]store.CollectionCount, error)
 	GetLabeler(context.Context, string) (store.Labeler, bool, error)
 	ListLabelers(context.Context, store.LabelerQuery) (store.LabelerPage, error)
 	ListEvents(context.Context, store.EventQuery) (store.EventPage, error)
@@ -146,8 +148,10 @@ func (api api) xrpc(w http.ResponseWriter, r *http.Request) {
 		api.getLabelers(w, r)
 	case GetLabelerEventsNSID, GetSubjectEventsNSID:
 		api.getEvents(w, r)
-	case GetLabeledPostsNSID:
-		api.getLabeledPosts(w, r)
+	case GetLabeledRecordsNSID:
+		api.getLabeledRecords(w, r)
+	case GetRepoCollectionsNSID:
+		api.getRepoCollections(w, r)
 	case GetOriginBackfillNSID:
 		api.getOriginBackfill(w, r)
 	default:
@@ -222,23 +226,53 @@ func (api api) getLabelers(w http.ResponseWriter, r *http.Request) {
 
 func (api api) getEvents(w http.ResponseWriter, r *http.Request) {
 	bySubject := r.PathValue("method") == GetSubjectEventsNSID
-	field := "labeler"
+	var values url.Values
+	var err error
 	if bySubject {
-		field = "subject"
+		values, err = parseXRPCQuery(r.URL.RawQuery, "subject", "labeler", "reverse", "limit", "cursor")
+	} else {
+		values, err = parseXRPCQuery(r.URL.RawQuery, "labeler", "limit", "cursor")
 	}
-	values, err := parseXRPCQuery(r.URL.RawQuery, field, "limit", "cursor")
 	if err != nil {
 		writeXRPCFailure(w, err)
 		return
+	}
+	field := "labeler"
+	if bySubject {
+		field = "subject"
 	}
 	target := values.Get(field)
 	if len(values[field]) != 1 || !(validDID(target) || (bySubject && validRecordURI(target))) {
 		writeXRPCFailure(w, invalidRequest("invalid "+field))
 		return
 	}
+	var labelerFilter []string
+	var reverse bool
+	if bySubject {
+		if rawLabelers, ok := values["labeler"]; ok {
+			seen := make(map[string]bool, len(rawLabelers))
+			for _, l := range rawLabelers {
+				if !validDID(l) {
+					writeXRPCFailure(w, invalidRequest("labeler filter must contain valid DIDs"))
+					return
+				}
+				if !seen[l] {
+					seen[l] = true
+					labelerFilter = append(labelerFilter, l)
+				}
+			}
+			slices.Sort(labelerFilter)
+		}
+		reverse, err = parseOptionalBool(values, "reverse")
+		if err != nil {
+			writeXRPCFailure(w, err)
+			return
+		}
+	}
 	scope := target
 	if bySubject {
-		scope = cursorScope(GetSubjectEventsNSID, target)
+		parts := append([]string{GetSubjectEventsNSID, target, strconv.FormatBool(reverse)}, labelerFilter...)
+		scope = cursorScope(parts...)
 	}
 	limit, err := parseLimit(values)
 	if err != nil {
@@ -256,9 +290,10 @@ func (api api) getEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	query := store.EventQuery{BeforeID: beforeID, Limit: limit}
+	query := store.EventQuery{BeforeID: beforeID, Limit: limit, Reverse: reverse}
 	if bySubject {
 		query.Subject = target
+		query.LabelerDIDs = labelerFilter
 	} else {
 		query.LabelerDID = target
 	}

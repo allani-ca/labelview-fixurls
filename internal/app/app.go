@@ -17,7 +17,7 @@ import (
 
 	"labelview/internal/httpapi"
 	"labelview/internal/origin"
-	"labelview/internal/postindex"
+	"labelview/internal/recordindex"
 	"labelview/internal/relay"
 	"labelview/internal/store"
 )
@@ -37,10 +37,10 @@ const (
 
 // Config controls one labelview run.
 type Config struct {
-	// PostResolverURL is the Slingshot origin used to fetch labeled post
-	// metadata via blue.microcosm.repo.getRecordByUri. Empty disables post
-	// metadata indexing.
-	PostResolverURL string
+	// RecordResolverURL is the Slingshot origin used to enrich labeled record
+	// metadata via blue.microcosm.repo.getRecordByUri. Empty disables
+	// background record enrichment.
+	RecordResolverURL string
 	// RelayURL is the community labeler relay base URL. Empty uses
 	// relay.DefaultURL.
 	RelayURL string
@@ -78,8 +78,8 @@ type Config struct {
 	// SlingshotURL resolves did:plc and did:web labeler endpoints via a
 	// Slingshot instance's com.bad-example.identity.resolveService endpoint.
 	SlingshotURL string
-	// PostWorkers bounds concurrent labeled-post metadata lookups.
-	PostWorkers int
+	// RecordWorkers bounds concurrent labeled-record metadata lookups.
+	RecordWorkers int
 	// SQLiteCacheMB sets the SQLite page cache size in MiB. Zero uses
 	// store.DefaultCacheSizeMB.
 	SQLiteCacheMB int
@@ -119,9 +119,9 @@ func Run(ctx context.Context, config Config) error {
 		return err
 	}
 
-	var postIndex *postindex.Index
-	if config.PostResolverURL != "" {
-		postIndex, err = postindex.NewWithWorkers(config.PostResolverURL, config.PostWorkers, db, logger)
+	var recordIndex *recordindex.Index
+	if config.RecordResolverURL != "" {
+		recordIndex, err = recordindex.NewWithWorkers(config.RecordResolverURL, config.RecordWorkers, db, logger)
 		if err != nil {
 			if closeErr := db.Close(); closeErr != nil {
 				logger.WarnContext(ctx, "close database after failed setup", "error", closeErr)
@@ -205,11 +205,11 @@ func Run(ctx context.Context, config Config) error {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	postDone := make(chan struct{})
+	recordDone := make(chan struct{})
 	go func() {
-		defer close(postDone)
-		if postIndex != nil {
-			postIndex.Run(runCtx)
+		defer close(recordDone)
+		if recordIndex != nil {
+			recordIndex.Run(runCtx)
 		}
 	}()
 	relayDone := make(chan error, 1)
@@ -272,7 +272,7 @@ func Run(ctx context.Context, config Config) error {
 	if backfillDone != nil {
 		<-backfillDone
 	}
-	<-postDone
+	<-recordDone
 	if err := db.Close(); runErr == nil {
 		runErr = err
 	}

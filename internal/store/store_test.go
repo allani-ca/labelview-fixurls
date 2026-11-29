@@ -159,9 +159,9 @@ func TestUpgradeFromV1(t *testing.T) {
 	}
 
 	upgraded := openTestStore(t, path)
-	due, err := upgraded.DuePosts(ctx, time.Now(), 10)
+	due, err := upgraded.DueRecords(ctx, time.Now(), 10)
 	if err != nil || len(due) != 1 || due[0] != oldPost {
-		t.Fatalf("upgrade lost historical post: %v %v", due, err)
+		t.Fatalf("upgrade lost historical record: %v %v", due, err)
 	}
 	page, err := upgraded.ListEvents(ctx, EventQuery{LabelerDID: "did:plc:labeler", Limit: 10})
 	if err != nil || len(page.Events) != 2 {

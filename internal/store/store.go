@@ -248,10 +248,15 @@ type State struct {
 
 type EventQuery struct {
 	// Subject selects labels received by a DID (including its profile record) or a specific record.
-	Subject    string
+	Subject string
+	// LabelerDID selects events emitted by one labeler (used by getLabelerEvents).
 	LabelerDID string
-	BeforeID   int64
-	Limit      int
+	// LabelerDIDs optionally filters Subject events to a set of labeler DIDs.
+	LabelerDIDs []string
+	// Reverse returns events oldest-first instead of newest-first.
+	Reverse  bool
+	BeforeID int64
+	Limit    int
 }
 
 type EventPage struct {

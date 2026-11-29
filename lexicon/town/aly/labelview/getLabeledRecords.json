@@ -1,0 +1,114 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getLabeledRecords",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List distinct labeled AT Protocol records for a repository DID across all collections (or one collection). Records appear immediately on label ingest and are enriched asynchronously with live CIDs, creation timestamps, and deletion status. Resolve full label history for a record with getSubjectEvents.",
+      "parameters": {
+        "type": "params",
+        "required": ["did"],
+        "properties": {
+          "did": {
+            "type": "string",
+            "format": "did",
+            "description": "Repository DID whose labeled records to list."
+          },
+          "collection": {
+            "type": "string",
+            "format": "nsid",
+            "description": "Optional collection NSID filter (for example app.bsky.feed.post or app.bsky.graph.list)."
+          },
+          "includeDeleted": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include records confirmed deleted or belonging to inactive repositories."
+          },
+          "reverse": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return records oldest-first instead of newest-first."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum results per page."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Opaque continuation cursor bound to this query."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["records"],
+          "properties": {
+            "cursor": {
+              "type": "string"
+            },
+            "records": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#record"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest"
+        },
+        {
+          "name": "InvalidCursor"
+        },
+        {
+          "name": "InternalServerError"
+        }
+      ]
+    },
+    "record": {
+      "type": "object",
+      "required": ["uri", "did", "collection", "rkey", "latestLabelAt"],
+      "properties": {
+        "uri": {
+          "type": "string",
+          "format": "at-uri"
+        },
+        "did": {
+          "type": "string",
+          "format": "did"
+        },
+        "collection": {
+          "type": "string",
+          "format": "nsid"
+        },
+        "rkey": {
+          "type": "string",
+          "format": "record-key"
+        },
+        "cid": {
+          "type": "string",
+          "format": "cid"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "latestLabelAt": {
+          "type": "string",
+          "format": "datetime"
+        },
+        "deleted": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -19,7 +19,7 @@ import (
 
 	"labelview/internal/app"
 	"labelview/internal/origin"
-	"labelview/internal/postindex"
+	"labelview/internal/recordindex"
 	"labelview/internal/relay"
 	"labelview/internal/store"
 )
@@ -59,21 +59,24 @@ func main() {
 	flag.StringVar(&config.SlingshotURL, "slingshot-url",
 		envString("LABELVIEW_SLINGSHOT_URL", ""),
 		"Slingshot base URL for DID service resolution via com.bad-example.identity.resolveService")
-	flag.StringVar(&config.PostResolverURL, "post-resolver", envString("LABELVIEW_POST_RESOLVER", postindex.DefaultURL), "Slingshot origin for labeled post metadata")
-	flag.IntVar(&config.PostWorkers, "post-workers", envInt("LABELVIEW_POST_WORKERS", postindex.DefaultWorkers),
-		"concurrent labeled post metadata lookups")
+	flag.StringVar(&config.RecordResolverURL, "record-resolver",
+		envString("LABELVIEW_RECORD_RESOLVER", recordindex.DefaultURL),
+		"Slingshot origin for labeled record metadata enrichment (empty disables)")
+	flag.IntVar(&config.RecordWorkers, "record-workers",
+		envInt("LABELVIEW_RECORD_WORKERS", recordindex.DefaultWorkers),
+		"concurrent labeled record metadata lookups")
 	flag.IntVar(&config.SQLiteCacheMB, "sqlite-cache-mb", envInt("LABELVIEW_SQLITE_CACHE_MB", store.DefaultCacheSizeMB),
 		"SQLite page cache size in MiB")
 	var storeRawCBOR bool
 	flag.BoolVar(&storeRawCBOR, "store-raw-cbor", envBool("LABELVIEW_STORE_RAW_CBOR", true),
 		"store verbatim label CBOR bytes in label_events.raw_cbor")
-	reindexPosts := flag.Bool("reindex-posts", false, "requeue all indexed post metadata in the selected database and exit")
-	reindexAuthor := flag.String("reindex-author", "", "requeue post metadata for this author DID and exit")
+	reindexRecords := flag.Bool("reindex-records", false, "requeue all indexed record metadata in the selected database and exit")
+	reindexRepo := flag.String("reindex-repo", "", "requeue record metadata for this repository DID and exit")
 	flag.Parse()
 	config.OmitRawCBOR = !storeRawCBOR
-	if *reindexAuthor != "" {
-		if _, err := syntax.ParseDID(*reindexAuthor); err != nil {
-			slog.Error("invalid reindex author DID", "error", err)
+	if *reindexRepo != "" {
+		if _, err := syntax.ParseDID(*reindexRepo); err != nil {
+			slog.Error("invalid reindex repo DID", "error", err)
 			os.Exit(2)
 		}
 	}
@@ -82,18 +85,18 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if *reindexPosts || *reindexAuthor != "" {
+	if *reindexRecords || *reindexRepo != "" {
 		db, err := store.Open(ctx, config.DatabasePath)
 		if err == nil {
 			var count int64
-			count, err = db.RequeuePosts(ctx, *reindexAuthor)
+			count, err = db.RequeueRecords(ctx, *reindexRepo)
 			err = errors.Join(err, db.Close())
 			if err == nil {
-				slog.Info("post metadata queued", "posts", count)
+				slog.Info("record metadata queued", "records", count)
 				return
 			}
 		}
-		slog.Error("requeue post metadata", "error", err)
+		slog.Error("requeue record metadata", "error", err)
 		os.Exit(1)
 	}
 

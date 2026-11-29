@@ -1,0 +1,64 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getRepoCollections",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Summarize which AT Protocol collections have labeled records for a repository DID, with counts per collection.",
+      "parameters": {
+        "type": "params",
+        "required": ["did"],
+        "properties": {
+          "did": {
+            "type": "string",
+            "format": "did",
+            "description": "Repository DID to summarize."
+          },
+          "includeDeleted": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include confirmed-deleted records in collection counts."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["collections"],
+          "properties": {
+            "collections": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#collectionCount"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest"
+        },
+        {
+          "name": "InternalServerError"
+        }
+      ]
+    },
+    "collectionCount": {
+      "type": "object",
+      "required": ["collection", "count"],
+      "properties": {
+        "collection": {
+          "type": "string",
+          "format": "nsid"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

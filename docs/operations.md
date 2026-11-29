@@ -56,30 +56,31 @@ To limit outbound traffic during an initial rollout:
 
 Heavy labelers with millions of historical labels cannot starve quieter labelers. Each worker yields an active stream after `-backfill-visit` (default `2m`), marks that origin `active`, updates its `lastAttemptAt`, and gives older due origins a turn before resuming it.
 
-## Backfill existing labeled posts
+## Enrich and reindex labeled records
 
-On upgrade, migration 4 indexes the stored label subjects and queues each distinct DID-addressed post URI already present in SQLite. Allow startup time and disk space for the new SQLite indexes. Account history becomes available when migration finishes. The post listing fills as the worker retrieves creation times and CIDs from Slingshot. It runs up to `-post-workers` (default `8`) record lookups concurrently and persists each batch (`2 × -post-workers`) in one SQLite transaction, so service restarts resume the queue.
+On upgrade, migration 6 generalizes `labeled_posts` into `labeled_records` across every AT Protocol lexicon (`at://<did>/<collection>/<rkey>`), preserving all previously resolved post metadata and immediately making every labeled record queryable with zero lag.
 
-New labels enqueue new posts automatically. Successful lookups and confirmed missing, deleted, deactivated, or taken-down records/repos become eligible for another visit after 24 hours. Transient failures preserve the previous metadata and retry after ten minutes.
+In the background, `recordindex` enriches each record via Slingshot (`-record-resolver`, default `https://slingshot.aly.town`) with up to `-record-workers` (default `8`) concurrent lookups, committing batches (`2 × -record-workers`) in one SQLite transaction. Successful lookups populate `cid`, optional `createdAt` (or a TID-derived sort key when a lexicon omits `createdAt`), and `deleted = 0`. Confirmed missing, deleted, deactivated, or taken-down records/repos are marked `deleted = 1` and revisit after 24 hours. Transient failures preserve previous metadata and retry after 10 minutes. Pass `-record-resolver=""` to run purely on instant SQLite indexing with zero Slingshot record lookups.
 
-To refresh post metadata early, run this command against the deployment database. It prints the number of posts queued and exits. The running service processes them.
+To refresh record metadata early, run this command against the deployment database. It prints the number of records queued and exits while the running service processes them:
 
 ```sh
-docker exec labelview /labelview -db /data/labelview.db -reindex-posts
+docker exec labelview /labelview -db /data/labelview.db -reindex-records
 ```
 
-To prioritize a single repository, use `-reindex-author <DID>` in place of `-reindex-posts`.
+To prioritize a single repository, use `-reindex-repo <DID>` in place of `-reindex-records`.
 
 To check progress on a host with SQLite access, run:
 
 ```sql
-SELECT count(*) AS known_posts,
-       count(*) FILTER (WHERE created_at != '') AS resolved_posts,
+SELECT count(*) AS known_records,
+       count(*) FILTER (WHERE cid != '') AS live_records,
+       count(*) FILTER (WHERE deleted = 1) AS deleted_records,
        count(*) FILTER (WHERE next_lookup <= unixepoch()) AS due_now
-FROM labeled_posts;
+FROM labeled_records;
 ```
 
-The command keeps existing post metadata available during the refresh. Both label ingestion cursors and stored label history survive reindexing. Historical events that the relay and the originating labeler no longer retain can still be missing.
+The command keeps existing record metadata available during the refresh. Both label ingestion cursors and stored label history survive reindexing. Historical events that the relay and the originating labeler no longer retain can still be missing.
 
 ## Monitor health and backfill coverage
 

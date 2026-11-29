@@ -4,11 +4,29 @@
   "defs": {
     "main": {
       "type": "query",
-      "description": "List indexed events targeting a record, or an account DID and its profile record, newest first.",
+      "description": "List indexed label events targeting a record AT-URI, or an account DID and its profile record.",
       "parameters": {
         "type": "params",
         "required": ["subject"],
         "properties": {
+          "subject": {
+            "type": "string",
+            "format": "uri",
+            "description": "Target DID or record AT-URI."
+          },
+          "labeler": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "did"
+            },
+            "description": "Optional repeatable filter restricting results to specific labeler DIDs."
+          },
+          "reverse": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return events oldest-first instead of newest-first."
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -18,11 +36,7 @@
           },
           "cursor": {
             "type": "string",
-            "description": "Opaque continuation for this query."
-          },
-          "subject": {
-            "type": "string",
-            "format": "uri"
+            "description": "Opaque continuation cursor bound to this query."
           }
         }
       },

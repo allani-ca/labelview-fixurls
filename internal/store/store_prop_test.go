@@ -38,12 +38,17 @@ type modelEvent struct {
 	via        int
 }
 
-type modelPost struct {
-	uri        string
-	author     string
-	cid        string
-	createdAt  string
-	nextLookup int64
+type modelRecord struct {
+	uri           string
+	repo          string
+	collection    string
+	rkey          string
+	cid           string
+	createdAt     string
+	latestLabelAt string
+	sortKey       string
+	deleted       bool
+	nextLookup    int64
 }
 
 type modelOrigin struct {
@@ -77,7 +82,7 @@ type storeStateMachine struct {
 	labelers    map[string]Labeler
 	delisted    map[string]bool
 	origins     map[string]*modelOrigin
-	posts       map[string]*modelPost
+	records     map[string]*modelRecord
 	gaps        map[[2]int64]map[string]bool
 	gapCount    int64
 	quarantined map[int64]QuarantinedFrame
@@ -92,7 +97,7 @@ var (
 
 func genPropSubject(t *rapid.T, label string) string {
 	author := rapid.SampledFrom(propAuthors).Draw(t, label+".author")
-	switch rapid.IntRange(0, 3).Draw(t, label+".kind") {
+	switch rapid.IntRange(0, 4).Draw(t, label+".kind") {
 	case 0:
 		return author
 	case 1:
@@ -100,8 +105,11 @@ func genPropSubject(t *rapid.T, label string) string {
 	case 2:
 		rkey := rapid.SampledFrom([]string{"p1", "p2", "p3"}).Draw(t, label+".rkey")
 		return "at://" + author + "/app.bsky.feed.post/" + rkey
+	case 3:
+		rkey := rapid.SampledFrom([]string{"l1", "l2"}).Draw(t, label+".listRkey")
+		return "at://" + author + "/app.bsky.graph.list/" + rkey
 	default:
-		return "at://" + author + "/app.bsky.feed.like/l1"
+		return "at://" + author + "/sh.tangled.repo/main"
 	}
 }
 
@@ -164,23 +172,25 @@ func (m *storeStateMachine) modelEventKey(e Event) string {
 	return NormalizeCreationKey(e.CreatedKey)
 }
 
-func (m *storeStateMachine) maybeQueuePost(subjectURI string) {
-	// Mirror the SQLite trigger predicate independently in Go.
-	if !strings.HasPrefix(subjectURI, "at://did:") {
+func (m *storeStateMachine) maybeQueueRecord(subjectURI, createdKey string) {
+	// Mirror the SQLite trigger predicate independently in Go for all collections.
+	repo, col, rkey, ok := ParseRecordURI(subjectURI)
+	if !ok {
 		return
 	}
-	rest := subjectURI[len("at://"):]
-	slash := strings.IndexByte(rest, '/')
-	if slash <= 0 {
+	rec, exists := m.records[subjectURI]
+	if !exists {
+		m.records[subjectURI] = &modelRecord{
+			uri: subjectURI, repo: repo, collection: col, rkey: rkey,
+			latestLabelAt: createdKey, sortKey: createdKey,
+		}
 		return
 	}
-	author := rest[:slash]
-	tail := rest[slash:]
-	if !strings.HasPrefix(tail, "/app.bsky.feed.post/") || len(tail) <= len("/app.bsky.feed.post/") {
-		return
+	if createdKey > rec.latestLabelAt {
+		rec.latestLabelAt = createdKey
 	}
-	if _, exists := m.posts[subjectURI]; !exists {
-		m.posts[subjectURI] = &modelPost{uri: subjectURI, author: author}
+	if rec.createdAt == "" && createdKey > rec.sortKey {
+		rec.sortKey = createdKey
 	}
 }
 
@@ -278,13 +288,14 @@ func (m *storeStateMachine) ApplyRelayFrame(t *rapid.T) {
 		if m.storeRawCBOR {
 			raw = ev.RawCBOR
 		}
+		evKey := m.modelEventKey(ev)
 		m.events = append(m.events, modelEvent{
 			id: m.nextEventID, sequence: seq, labelerDID: ev.LabelerDID,
 			subjectURI: ev.SubjectURI, subjectCID: ev.SubjectCID, value: ev.Value,
-			negated: ev.Negated, createdAt: ev.CreatedAt, createdKey: m.modelEventKey(ev),
+			negated: ev.Negated, createdAt: ev.CreatedAt, createdKey: evKey,
 			expiresAt: ev.ExpiresAt, rawCBOR: raw, via: ViaRelay,
 		})
-		m.maybeQueuePost(ev.SubjectURI)
+		m.maybeQueueRecord(ev.SubjectURI, evKey)
 	}
 	if svc != nil {
 		m.services[seq] = ServiceEvent{
@@ -451,13 +462,14 @@ func (m *storeStateMachine) ApplyOriginBatch(t *rapid.T) {
 			if m.storeRawCBOR {
 				raw = ev.RawCBOR
 			}
+			evKey := m.modelEventKey(ev)
 			m.events = append(m.events, modelEvent{
 				id: m.nextEventID, sequence: 0, labelerDID: ev.LabelerDID,
 				subjectURI: ev.SubjectURI, subjectCID: ev.SubjectCID, value: ev.Value,
-				negated: ev.Negated, createdAt: ev.CreatedAt, createdKey: m.modelEventKey(ev),
+				negated: ev.Negated, createdAt: ev.CreatedAt, createdKey: evKey,
 				expiresAt: ev.ExpiresAt, rawCBOR: raw, via: ViaOrigin,
 			})
-			m.maybeQueuePost(ev.SubjectURI)
+			m.maybeQueueRecord(ev.SubjectURI, evKey)
 		}
 	}
 	orig.labelsApplied += wantApplied
@@ -552,49 +564,60 @@ func (m *storeStateMachine) ReplaceRegistrySnapshot(t *rapid.T) {
 	}
 }
 
-func (m *storeStateMachine) ResolveDuePosts(t *rapid.T) {
-	if len(m.posts) == 0 {
+func (m *storeStateMachine) ResolveDueRecords(t *rapid.T) {
+	if len(m.records) == 0 {
 		return
 	}
 	ctx := context.Background()
-	uris, err := m.db.DuePosts(ctx, time.Now().Add(time.Minute), 10)
+	uris, err := m.db.DueRecords(ctx, time.Now().Add(time.Minute), 10)
 	if err != nil {
-		t.Fatalf("DuePosts: %v", err)
+		t.Fatalf("DueRecords: %v", err)
 	}
 	if len(uris) == 0 {
 		return
 	}
-	results := make([]PostLookupResult, len(uris))
+	results := make([]RecordLookupResult, len(uris))
 	future := time.Now().Add(24 * time.Hour)
 	for i, uri := range uris {
-		switch rapid.IntRange(0, 2).Draw(t, fmt.Sprintf("p%d.outcome", i)) {
-		case 0: // Resolved valid post
-			cid := rapid.SampledFrom([]string{"bafy1", "bafy2"}).Draw(t, fmt.Sprintf("p%d.cid", i))
+		rec := m.records[uri]
+		switch rapid.IntRange(0, 3).Draw(t, fmt.Sprintf("r%d.outcome", i)) {
+		case 0: // Live record with createdAt
+			cid := rapid.SampledFrom([]string{"bafy1", "bafy2"}).Draw(t, fmt.Sprintf("r%d.cid", i))
 			ts := rapid.SampledFrom([]string{
 				"2026-01-01T00:00:00Z",
 				"2026-01-01T00:00:00.250Z",
 				"2026-01-02T12:00:00.000Z",
-			}).Draw(t, fmt.Sprintf("p%d.ts", i))
-			results[i] = PostLookupResult{
-				URI:  uri,
-				Post: &IndexedPost{URI: uri, CID: cid, CreatedAt: ts},
-				Next: future,
+			}).Draw(t, fmt.Sprintf("r%d.ts", i))
+			results[i] = RecordLookupResult{
+				URI: uri, Status: RecordLookupLive, CID: cid, CreatedAt: ts, SortKey: ts, Next: future,
 			}
-			m.posts[uri].cid = cid
-			m.posts[uri].createdAt = NormalizeCreationKey(ts)
-			m.posts[uri].nextLookup = future.Unix()
-		case 1: // Confirmed missing post (empty IndexedPost clears metadata)
-			results[i] = PostLookupResult{URI: uri, Post: &IndexedPost{}, Next: future}
-			m.posts[uri].cid = ""
-			m.posts[uri].createdAt = ""
-			m.posts[uri].nextLookup = future.Unix()
-		case 2: // Transient failure (preserves existing metadata)
-			results[i] = PostLookupResult{URI: uri, Post: nil, Next: future}
-			m.posts[uri].nextLookup = future.Unix()
+			rec.cid = cid
+			rec.createdAt = NormalizeCreationKey(ts)
+			rec.sortKey = rec.createdAt
+			rec.deleted = false
+			rec.nextLookup = future.Unix()
+		case 1: // Live record without createdAt (lexicon without timestamp field)
+			cid := rapid.SampledFrom([]string{"bafy1", "bafy2"}).Draw(t, fmt.Sprintf("r%d.cidNoTs", i))
+			results[i] = RecordLookupResult{
+				URI: uri, Status: RecordLookupLive, CID: cid, Next: future,
+			}
+			rec.cid = cid
+			rec.createdAt = ""
+			rec.sortKey = rec.latestLabelAt
+			rec.deleted = false
+			rec.nextLookup = future.Unix()
+		case 2: // Confirmed deleted record
+			results[i] = RecordLookupResult{URI: uri, Status: RecordLookupDeleted, Next: future}
+			rec.cid = ""
+			rec.deleted = true
+			rec.nextLookup = future.Unix()
+		case 3: // Transient failure (preserves existing metadata)
+			results[i] = RecordLookupResult{URI: uri, Status: RecordLookupTransient, Next: future}
+			rec.nextLookup = future.Unix()
 		}
 	}
-	if err := m.db.SavePostLookups(ctx, results); err != nil {
-		t.Fatalf("SavePostLookups: %v", err)
+	if err := m.db.SaveRecordLookups(ctx, results); err != nil {
+		t.Fatalf("SaveRecordLookups: %v", err)
 	}
 }
 
@@ -659,47 +682,69 @@ func (m *storeStateMachine) Check(t *rapid.T) {
 		assertEventsMatch(t, "subject "+author, got, want)
 	}
 
-	// 4. Paginate labeled posts per author and verify EXISTS CID filtering & order.
-	for _, author := range propAuthors {
-		var want []*modelPost
-		for _, p := range m.posts {
-			if p.author != author || p.createdAt == "" {
+	// 4. Paginate labeled records per repo (both default and includeDeleted)
+	// and verify CID filtering, ordering, and ListRepoCollections counts.
+	includeDel := rapid.Bool().Draw(t, "check.includeDeleted")
+	for _, repo := range propAuthors {
+		var want []*modelRecord
+		wantCols := map[string]int64{}
+		for _, r := range m.records {
+			if r.repo != repo {
 				continue
 			}
-			// Must have at least one label targeting this URI with empty CID or matching CID.
-			matched := false
-			for _, e := range m.events {
-				if e.subjectURI == p.uri && (e.subjectCID == "" || e.subjectCID == p.cid) {
-					matched = true
-					break
+			if r.deleted && !includeDel {
+				continue
+			}
+			// When live and CID is known, require at least one matching label.
+			if !r.deleted && r.cid != "" {
+				matched := false
+				for _, e := range m.events {
+					if e.subjectURI == r.uri && (e.subjectCID == "" || e.subjectCID == r.cid) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
 				}
 			}
-			if matched {
-				want = append(want, p)
-			}
+			want = append(want, r)
+			wantCols[r.collection]++
 		}
-		got := collectAllPosts(t, m.db, author, pageLimit)
+		got := collectAllRecords(t, m.db, RecordQuery{DID: repo, IncludeDeleted: includeDel, Limit: pageLimit})
 		if len(got) != len(want) {
-			t.Fatalf("ListLabeledPosts(%s): got %d (%+v), want %d", author, len(got), got, len(want))
+			t.Fatalf("ListLabeledRecords(%s, del=%v): got %d (%+v), want %d", repo, includeDel, len(got), got, len(want))
 		}
 		for i := 1; i < len(got); i++ {
-			prevKey := NormalizeCreationKey(got[i-1].CreatedAt)
-			currKey := NormalizeCreationKey(got[i].CreatedAt)
-			if prevKey < currKey || (prevKey == currKey && got[i-1].ID <= got[i].ID) {
-				t.Fatalf("ListLabeledPosts(%s) out of order: %+v before %+v", author, got[i-1], got[i])
+			if got[i-1].SortKey < got[i].SortKey || (got[i-1].SortKey == got[i].SortKey && got[i-1].ID <= got[i].ID) {
+				t.Fatalf("ListLabeledRecords(%s) out of order: %+v before %+v", repo, got[i-1], got[i])
 			}
 		}
-		gotByURI := map[string]IndexedPost{}
-		for _, p := range got {
-			gotByURI[p.URI] = p
+		gotByURI := map[string]IndexedRecord{}
+		for _, rec := range got {
+			gotByURI[rec.URI] = rec
 		}
-		for _, wp := range want {
-			gp, ok := gotByURI[wp.uri]
+		for _, wr := range want {
+			gr, ok := gotByURI[wr.uri]
 			if !ok {
-				t.Fatalf("ListLabeledPosts(%s) missing %s", author, wp.uri)
+				t.Fatalf("ListLabeledRecords(%s) missing %s", repo, wr.uri)
 			}
-			if gp.CID != wp.cid || NormalizeCreationKey(gp.CreatedAt) != wp.createdAt || !strings.HasSuffix(gp.CreatedAt, "Z") {
-				t.Fatalf("ListLabeledPosts(%s) post %s = %+v, want cid=%s created=%s", author, wp.uri, gp, wp.cid, wp.createdAt)
+			if gr.CID != wr.cid || gr.Collection != wr.collection || gr.Rkey != wr.rkey ||
+				gr.Deleted != wr.deleted || NormalizeCreationKey(gr.CreatedAt) != wr.createdAt ||
+				NormalizeCreationKey(gr.LatestLabelAt) != wr.latestLabelAt {
+				t.Fatalf("ListLabeledRecords(%s) record %s = %+v, want %+v", repo, wr.uri, gr, wr)
+			}
+		}
+		gotCols, err := m.db.ListRepoCollections(ctx, repo, includeDel)
+		if err != nil {
+			t.Fatalf("ListRepoCollections(%s): %v", repo, err)
+		}
+		if len(gotCols) != len(wantCols) {
+			t.Fatalf("ListRepoCollections(%s) = %+v, want %+v", repo, gotCols, wantCols)
+		}
+		for _, c := range gotCols {
+			if wantCols[c.Collection] != c.Count {
+				t.Fatalf("ListRepoCollections(%s) %s = %d, want %d", repo, c.Collection, c.Count, wantCols[c.Collection])
 			}
 		}
 	}
@@ -777,19 +822,18 @@ func collectAllEvents(t *rapid.T, db *Store, query EventQuery) []Event {
 	}
 }
 
-func collectAllPosts(t *rapid.T, db *Store, author string, limit int) []IndexedPost {
-	var all []IndexedPost
-	var before PostPosition
+func collectAllRecords(t *rapid.T, db *Store, query RecordQuery) []IndexedRecord {
+	var all []IndexedRecord
 	for {
-		posts, next, err := db.ListLabeledPosts(context.Background(), author, before, limit)
+		recs, next, err := db.ListLabeledRecords(context.Background(), query)
 		if err != nil {
-			t.Fatalf("ListLabeledPosts(%s): %v", author, err)
+			t.Fatalf("ListLabeledRecords(%+v): %v", query, err)
 		}
-		all = append(all, posts...)
+		all = append(all, recs...)
 		if next == nil {
 			return all
 		}
-		before = *next
+		query.Before = *next
 	}
 }
 
@@ -843,7 +887,7 @@ func TestStoreStatefulModelProperty(t *testing.T) {
 			labelers:     map[string]Labeler{},
 			delisted:     map[string]bool{},
 			origins:      map[string]*modelOrigin{},
-			posts:        map[string]*modelPost{},
+			records:      map[string]*modelRecord{},
 			gaps:         map[[2]int64]map[string]bool{},
 			quarantined:  map[int64]QuarantinedFrame{},
 			services:     map[int64]ServiceEvent{},

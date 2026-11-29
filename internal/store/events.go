@@ -57,6 +57,29 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 			filter = "e.subject_uri IN (?, ?)"
 			arguments = append(arguments, "at://"+query.Subject+"/app.bsky.actor.profile/self")
 		}
+		if len(query.LabelerDIDs) > 0 {
+			ids := make([]int64, 0, len(query.LabelerDIDs))
+			for _, did := range query.LabelerDIDs {
+				id, found, err := s.lookupLabelerID(ctx, did)
+				if err != nil {
+					return EventPage{}, err
+				}
+				if found {
+					ids = append(ids, id)
+				}
+			}
+			if len(ids) == 0 {
+				if query.BeforeID > 0 {
+					return EventPage{}, ErrInvalidCursor
+				}
+				return EventPage{Events: []Event{}}, nil
+			}
+			placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+			filter += " AND e.labeler_id IN (" + placeholders + ")"
+			for _, id := range ids {
+				arguments = append(arguments, id)
+			}
+		}
 	} else {
 		labelerID, found, err := s.lookupLabelerID(ctx, query.LabelerDID)
 		if err != nil {
@@ -88,10 +111,18 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 		if err != nil {
 			return EventPage{}, err
 		}
-		statement += " AND (e.created_key, e.id) < (?, ?)"
+		cmp := "<"
+		if query.Reverse {
+			cmp = ">"
+		}
+		statement += " AND (e.created_key, e.id) " + cmp + " (?, ?)"
 		arguments = append(arguments, createdKey, query.BeforeID)
 	}
-	statement += " ORDER BY e.created_key DESC, e.id DESC LIMIT ?"
+	order := " ORDER BY e.created_key DESC, e.id DESC LIMIT ?"
+	if query.Reverse {
+		order = " ORDER BY e.created_key ASC, e.id ASC LIMIT ?"
+	}
+	statement += order
 	arguments = append(arguments, query.Limit+1)
 
 	rows, err := s.db.QueryContext(ctx, statement, arguments...)

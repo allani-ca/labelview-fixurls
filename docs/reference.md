@@ -19,12 +19,12 @@ CLI flags take precedence over environment variables. Empty environment variable
 | `-backfill-collections` | `LABELVIEW_BACKFILL_COLLECTIONS` | `app.bsky.labeler.service`                              | Comma-separated declaration collection NSIDs that mark `#service` `create` and `update` frames as backfill origins.                                                              |
 | `-did-resolver`         | `LABELVIEW_DID_RESOLVER`         | `https://plc.directory`                                 | Base URL for `did:plc` DID document resolution via `GET /{did}` when `-slingshot-url` is unset. Must be HTTP or HTTPS with no credentials, query, or fragment.                   |
 | `-slingshot-url`        | `LABELVIEW_SLINGSHOT_URL`        | _(unset)_                                               | Optional Slingshot base URL for `did:plc` and `did:web` resolution via `com.bad-example.identity.resolveService`. Must be HTTP or HTTPS with no credentials, query, or fragment. |
-| `-post-resolver`        | `LABELVIEW_POST_RESOLVER`        | `https://slingshot.aly.town`                            | Slingshot origin serving `blue.microcosm.repo.getRecordByUri` for labeled post metadata lookups.                                                                                 |
-| `-post-workers`         | `LABELVIEW_POST_WORKERS`         | `8`                                                     | Maximum concurrent labeled post metadata lookups.                                                                                                                                |
+| `-record-resolver`      | `LABELVIEW_RECORD_RESOLVER`      | `https://slingshot.aly.town`                            | Slingshot origin serving `blue.microcosm.repo.getRecordByUri` for labeled record metadata enrichment across all lexicons. Pass `-record-resolver=""` to disable.                 |
+| `-record-workers`       | `LABELVIEW_RECORD_WORKERS`       | `8`                                                     | Maximum concurrent labeled record metadata lookups.                                                                                                                              |
 | `-sqlite-cache-mb`      | `LABELVIEW_SQLITE_CACHE_MB`      | `64`                                                    | SQLite page cache size (`PRAGMA cache_size`) in MiB.                                                                                                                             |
 | `-store-raw-cbor`       | `LABELVIEW_STORE_RAW_CBOR`       | `true`                                                  | Persist verbatim label CBOR in `label_events.raw_cbor`. Set `false` to save disk space when raw CBOR archival is not needed.                                                     |
 
-The `-reindex-posts` command queues every stored post URI for lookup and exits with the count. Use `-reindex-author <DID>` to queue only that repository.
+The `-reindex-records` command queues every stored labeled record URI for lookup and exits with the count. Use `-reindex-repo <DID>` to queue only that repository.
 
 ## HTTP and XRPC API
 
@@ -64,13 +64,42 @@ Errors: `InvalidRequest` (`400` or `405`), `LabelerNotFound` (`404`), `InternalS
 
 ### `GET /xrpc/town.aly.labelview.getSubjectEvents`
 
-Pass `subject` as a DID or a record AT URI. A DID includes labels targeting the account itself and its `app.bsky.actor.profile/self` record. A record URI matches exactly. The response contains `events` in descending label creation order with the same fields as `getLabelerEvents`, including negations, optional expiration, and the optional target CID. Unknown subjects return an empty array.
+Pass `subject` as a DID or a record AT-URI. A DID includes labels targeting the account itself and its `app.bsky.actor.profile/self` record. A record URI matches exactly. Optionally pass repeatable `labeler` DID parameters to filter results to specific labelers, and `reverse=true` to return events oldest-first instead of newest-first. Accepts `limit` (`1`–`200`, default `50`) and an opaque `cursor` bound to the query parameters. Unknown subjects return an empty array.
 
-### `GET /xrpc/town.aly.labelview.getLabeledPosts`
+### `GET /xrpc/town.aly.labelview.getLabeledRecords`
 
-Pass the repository DID in `author`. Each entry in `posts` contains the post URI, resolved CID, and UTC `createdAt` from the post record. Results use descending post creation time with a row ID tie-breaker. The index includes DID-addressed posts with resolved metadata and a label for that URI or version. Fetch the event history for an individual URI with `getSubjectEvents`. Handle-based historical URIs cannot reliably establish authorship.
+Lists distinct labeled records for a repository DID across all AT Protocol lexicons (`at://<did>/<collection>/<rkey>`).
 
-Both queries accept `limit` (1–200, default 50) and an opaque `cursor` from the preceding page. Each cursor belongs to its query and subject or author. A fresh listing includes newly indexed results. Missing events can reflect relay retention, incomplete origin backfill, or outstanding post lookups.
+Parameters:
+
+- `did`: Required repository DID (`format: did`).
+- `collection`: Optional collection NSID filter (`format: nsid`, for example `app.bsky.feed.post` or `app.bsky.graph.list`).
+- `includeDeleted`: Optional boolean (default `false`). Includes records confirmed deleted or belonging to inactive repositories.
+- `reverse`: Optional boolean (default `false`). Returns records oldest-first instead of newest-first.
+- `limit`: Optional integer from `1` to `200`. Default `50`.
+- `cursor`: Optional opaque continuation cursor bound to `(did, collection, includeDeleted, reverse)`.
+
+Response (`200 OK`):
+
+- `records`: Array of record locator objects containing `uri`, `did`, `collection`, `rkey`, `latestLabelAt`, and optional `cid`, `createdAt`, and `deleted`. Records appear immediately on label ingest and are enriched asynchronously by Slingshot; once a live `cid` is resolved, only records with a matching generic or CID-pinned label remain listed.
+- `cursor`: Present only when another page exists.
+
+Errors: `InvalidRequest` (`400` or `405`), `InvalidCursor` (`400`), `InternalServerError` (`500`).
+
+### `GET /xrpc/town.aly.labelview.getRepoCollections`
+
+Summarizes per-collection counts of labeled records for a repository DID, ordered by collection NSID.
+
+Parameters:
+
+- `did`: Required repository DID (`format: did`).
+- `includeDeleted`: Optional boolean (default `false`).
+
+Response (`200 OK`):
+
+- `collections`: Array of `{ "collection": "<nsid>", "count": <int> }` objects.
+
+Errors: `InvalidRequest` (`400` or `405`), `InternalServerError` (`500`).
 
 ### `GET /xrpc/town.aly.labelview.getLabelerEvents`
 
