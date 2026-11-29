@@ -22,6 +22,8 @@ import (
 
 // XRPC query method NSIDs implemented by this service.
 const (
+	GetSubjectEventsNSID  = "town.aly.labelview.getSubjectEvents"
+	GetLabeledPostsNSID   = "town.aly.labelview.getLabeledPosts"
 	GetLabelerNSID        = "town.aly.labelview.getLabeler"
 	GetLabelersNSID       = "town.aly.labelview.getLabelers"
 	GetLabelerEventsNSID  = "town.aly.labelview.getLabelerEvents"
@@ -37,6 +39,7 @@ func validDID(value string) bool { _, err := syntax.ParseDID(value); return err 
 
 // Reader is the storage the API serves.
 type Reader interface {
+	ListLabeledPosts(context.Context, string, store.PostPosition, int) ([]store.IndexedPost, *store.PostPosition, error)
 	GetLabeler(context.Context, string) (store.Labeler, bool, error)
 	ListLabelers(context.Context, store.LabelerQuery) (store.LabelerPage, error)
 	ListEvents(context.Context, store.EventQuery) (store.EventPage, error)
@@ -140,8 +143,10 @@ func (api api) xrpc(w http.ResponseWriter, r *http.Request) {
 		api.getLabeler(w, r)
 	case GetLabelersNSID:
 		api.getLabelers(w, r)
-	case GetLabelerEventsNSID:
-		api.getLabelerEvents(w, r)
+	case GetLabelerEventsNSID, GetSubjectEventsNSID:
+		api.getEvents(w, r)
+	case GetLabeledPostsNSID:
+		api.getLabeledPosts(w, r)
 	case GetOriginBackfillNSID:
 		api.getOriginBackfill(w, r)
 	default:
@@ -214,16 +219,25 @@ func (api api) getLabelers(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
-func (api api) getLabelerEvents(w http.ResponseWriter, r *http.Request) {
-	values, err := parseXRPCQuery(r.URL.RawQuery, "labeler", "limit", "cursor")
+func (api api) getEvents(w http.ResponseWriter, r *http.Request) {
+	bySubject := r.PathValue("method") == GetSubjectEventsNSID
+	field := "labeler"
+	if bySubject {
+		field = "subject"
+	}
+	values, err := parseXRPCQuery(r.URL.RawQuery, field, "limit", "cursor")
 	if err != nil {
 		writeXRPCFailure(w, err)
 		return
 	}
-	did, err := parseLabelerParam(values)
-	if err != nil {
-		writeXRPCFailure(w, err)
+	target := values.Get(field)
+	if len(values[field]) != 1 || !(validDID(target) || (bySubject && validRecordURI(target))) {
+		writeXRPCFailure(w, invalidRequest("invalid "+field))
 		return
+	}
+	scope := target
+	if bySubject {
+		scope = cursorScope(GetSubjectEventsNSID, target)
 	}
 	limit, err := parseLimit(values)
 	if err != nil {
@@ -236,26 +250,32 @@ func (api api) getLabelerEvents(w http.ResponseWriter, r *http.Request) {
 			writeXRPCFailure(w, invalidRequest("cursor must appear once"))
 			return
 		}
-		if beforeID, err = decodeEventsCursor(did, cursors[0]); err != nil {
+		if beforeID, err = decodeEventsCursor(scope, cursors[0]); err != nil {
 			writeXRPCFailure(w, err)
 			return
 		}
 	}
-	page, err := api.reader.ListEvents(r.Context(), store.EventQuery{LabelerDID: did, BeforeID: beforeID, Limit: limit})
+	query := store.EventQuery{BeforeID: beforeID, Limit: limit}
+	if bySubject {
+		query.Subject = target
+	} else {
+		query.LabelerDID = target
+	}
+	page, err := api.reader.ListEvents(r.Context(), query)
 	if err != nil {
 		if errors.Is(err, store.ErrInvalidCursor) {
-			writeXRPCError(w, http.StatusBadRequest, "InvalidCursor", "cursor does not match this labeler")
+			writeXRPCError(w, http.StatusBadRequest, "InvalidCursor", "cursor does not match this query")
 			return
 		}
 		writeXRPCFailure(w, err)
 		return
 	}
-	if len(page.Events) == 0 && beforeID == 0 {
-		if _, found, err := api.reader.GetLabeler(r.Context(), did); err != nil {
+	if !bySubject && len(page.Events) == 0 && beforeID == 0 {
+		if _, found, err := api.reader.GetLabeler(r.Context(), target); err != nil {
 			writeXRPCFailure(w, err)
 			return
 		} else if !found {
-			writeXRPCError(w, http.StatusNotFound, "LabelerNotFound", "no labeler with DID "+did)
+			writeXRPCError(w, http.StatusNotFound, "LabelerNotFound", "no labeler with DID "+target)
 			return
 		}
 	}
@@ -267,7 +287,7 @@ func (api api) getLabelerEvents(w http.ResponseWriter, r *http.Request) {
 		response.Events = append(response.Events, publicEvent(event))
 	}
 	if page.NextBeforeID > 0 {
-		response.Cursor = encodeEventsCursor(did, page.NextBeforeID)
+		response.Cursor = encodeEventsCursor(scope, page.NextBeforeID)
 	}
 	writeJSON(w, http.StatusOK, response)
 }

@@ -284,6 +284,10 @@ func (reader failingReader) ListLabelers(context.Context, store.LabelerQuery) (s
 	return store.LabelerPage{}, reader.err
 }
 
+func (reader failingReader) ListLabeledPosts(context.Context, string, store.PostPosition, int) ([]store.IndexedPost, *store.PostPosition, error) {
+	return nil, nil, reader.err
+}
+
 func (reader failingReader) ListEvents(context.Context, store.EventQuery) (store.EventPage, error) {
 	return store.EventPage{}, reader.err
 }

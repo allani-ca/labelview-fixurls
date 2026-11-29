@@ -17,6 +17,7 @@ import (
 
 	"labelview/internal/httpapi"
 	"labelview/internal/origin"
+	"labelview/internal/postindex"
 	"labelview/internal/relay"
 	"labelview/internal/store"
 )
@@ -36,6 +37,7 @@ const (
 
 // Config controls one labelview run.
 type Config struct {
+	PostResolverURL string
 	// RelayURL is the community labeler relay base URL. Empty uses
 	// relay.DefaultURL.
 	RelayURL string
@@ -101,6 +103,15 @@ func Run(ctx context.Context, config Config) error {
 	db, err := store.Open(ctx, databasePath)
 	if err != nil {
 		return err
+	}
+
+	var postIndex *postindex.Index
+	if config.PostResolverURL != "" {
+		postIndex, err = postindex.New(config.PostResolverURL, db, logger)
+		if err != nil {
+			db.Close()
+			return err
+		}
 	}
 
 	collections, err := parseBackfillCollections(config.BackfillCollections)
@@ -178,6 +189,13 @@ func Run(ctx context.Context, config Config) error {
 
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	postDone := make(chan struct{})
+	go func() {
+		defer close(postDone)
+		if postIndex != nil {
+			postIndex.Run(runCtx)
+		}
+	}()
 	relayDone := make(chan error, 1)
 	go func() { relayDone <- client.Run(runCtx) }()
 	serveDone := make(chan error, 1)
@@ -238,6 +256,7 @@ func Run(ctx context.Context, config Config) error {
 	if backfillDone != nil {
 		<-backfillDone
 	}
+	<-postDone
 	if err := db.Close(); runErr == nil {
 		runErr = err
 	}

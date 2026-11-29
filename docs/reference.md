@@ -20,6 +20,8 @@ CLI flags take precedence over environment variables. Empty environment variable
 | `-did-resolver`         | `LABELVIEW_DID_RESOLVER`         | `https://plc.directory`                                 | Base URL for `did:plc` DID document resolution via `GET /{did}` when `-slingshot-url` is unset. Must be HTTP or HTTPS with no credentials, query, or fragment.                   |
 | `-slingshot-url`        | `LABELVIEW_SLINGSHOT_URL`        | _(unset)_                                               | Optional Slingshot base URL for `did:plc` and `did:web` resolution via `com.bad-example.identity.resolveService`. Must be HTTP or HTTPS with no credentials, query, or fragment. |
 
+The post metadata worker uses `-post-resolver` (`LABELVIEW_POST_RESOLVER`, default `https://slingshot.aly.town`). The configured origin must serve `blue.microcosm.repo.getRecordByUri`. The `-reindex-posts` command queues every stored post URI for lookup and exits with the count. Use `-reindex-author <DID>` to queue only that repository.
+
 ## HTTP and XRPC API
 
 All endpoints accept only `GET`, `HEAD`, and `OPTIONS`, return `Access-Control-Allow-Origin: *` and `Cache-Control: no-store`, and reject unknown query parameters. Query strings longer than 12 KiB return `InvalidRequest`.
@@ -55,6 +57,16 @@ Response (`200 OK`):
 - `labeler`: `town.aly.labelview.defs#labeler` object.
 
 Errors: `InvalidRequest` (`400` or `405`), `LabelerNotFound` (`404`), `InternalServerError` (`500`).
+
+### `GET /xrpc/town.aly.labelview.getSubjectEvents`
+
+Pass `subject` as a DID or a record AT URI. A DID includes labels targeting the account itself and its `app.bsky.actor.profile/self` record. A record URI matches exactly. The response contains `events` in descending label creation order with the same fields as `getLabelerEvents`, including negations, optional expiration, and the optional target CID. Unknown subjects return an empty array.
+
+### `GET /xrpc/town.aly.labelview.getLabeledPosts`
+
+Pass the repository DID in `author`. Each entry in `posts` contains the post URI, resolved CID, and UTC `createdAt` from the post record. Results use descending post creation time with a row ID tie-breaker. The index includes DID-addressed posts with resolved metadata and a label for that URI or version. Fetch the event history for an individual URI with `getSubjectEvents`. Handle-based historical URIs cannot reliably establish authorship.
+
+Both queries accept `limit` (1–200, default 50) and an opaque `cursor` from the preceding page. Each cursor belongs to its query and subject or author. A fresh listing includes newly indexed results. Missing events can reflect relay retention, incomplete origin backfill, or outstanding post lookups.
 
 ### `GET /xrpc/town.aly.labelview.getLabelerEvents`
 

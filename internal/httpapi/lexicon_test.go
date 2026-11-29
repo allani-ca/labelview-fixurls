@@ -20,6 +20,7 @@ import (
 
 // committedMethods are the XRPC query lexicons the handler must implement.
 var committedMethods = []string{
+	httpapi.GetSubjectEventsNSID, httpapi.GetLabeledPostsNSID,
 	httpapi.GetLabelerNSID,
 	httpapi.GetLabelersNSID,
 	httpapi.GetLabelerEventsNSID,
@@ -29,6 +30,7 @@ var committedMethods = []string{
 // emittedErrors maps each method to every typed error name its handler can
 // return; each must be declared in the method's lexicon.
 var emittedErrors = map[string][]string{
+	httpapi.GetSubjectEventsNSID: {"InvalidCursor", "InvalidRequest", "InternalServerError"}, httpapi.GetLabeledPostsNSID: {"InvalidCursor", "InvalidRequest", "InternalServerError"},
 	httpapi.GetLabelerNSID:        {"InvalidRequest", "LabelerNotFound", "InternalServerError"},
 	httpapi.GetLabelersNSID:       {"InvalidRequest", "InvalidCursor", "InternalServerError"},
 	httpapi.GetLabelerEventsNSID:  {"InvalidRequest", "InvalidCursor", "LabelerNotFound", "InternalServerError"},
@@ -288,6 +290,7 @@ func TestResponsesConformToCommittedLexicons(t *testing.T) {
 	handler := httpapi.New(db)
 
 	requests := map[string]string{
+		httpapi.GetSubjectEventsNSID: "/xrpc/" + httpapi.GetSubjectEventsNSID + "?subject=did:plc:subject2", httpapi.GetLabeledPostsNSID: "/xrpc/" + httpapi.GetLabeledPostsNSID + "?author=did:plc:subject",
 		httpapi.GetLabelerNSID:        "/xrpc/" + httpapi.GetLabelerNSID + "?labeler=" + url.QueryEscape("did:plc:labeler"),
 		httpapi.GetLabelersNSID:       "/xrpc/" + httpapi.GetLabelersNSID + "?limit=50",
 		httpapi.GetLabelerEventsNSID:  "/xrpc/" + httpapi.GetLabelerEventsNSID + "?labeler=" + url.QueryEscape("did:plc:labeler") + "&limit=50",

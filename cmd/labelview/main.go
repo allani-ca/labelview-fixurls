@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"github.com/bluesky-social/indigo/atproto/syntax"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -17,7 +18,9 @@ import (
 
 	"labelview/internal/app"
 	"labelview/internal/origin"
+	"labelview/internal/postindex"
 	"labelview/internal/relay"
+	"labelview/internal/store"
 )
 
 func main() {
@@ -55,11 +58,35 @@ func main() {
 	flag.StringVar(&config.SlingshotURL, "slingshot-url",
 		envString("LABELVIEW_SLINGSHOT_URL", ""),
 		"Slingshot base URL for DID service resolution via com.bad-example.identity.resolveService")
+	flag.StringVar(&config.PostResolverURL, "post-resolver", envString("LABELVIEW_POST_RESOLVER", postindex.DefaultURL), "Slingshot origin for labeled post metadata")
+	reindexPosts := flag.Bool("reindex-posts", false, "requeue all indexed post metadata in the selected database and exit")
+	reindexAuthor := flag.String("reindex-author", "", "requeue post metadata for this author DID and exit")
 	flag.Parse()
+	if *reindexAuthor != "" {
+		if _, err := syntax.ParseDID(*reindexAuthor); err != nil {
+			slog.Error("invalid reindex author DID", "error", err)
+			os.Exit(2)
+		}
+	}
 	config.BackfillCollections = splitCollections(collections)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if *reindexPosts || *reindexAuthor != "" {
+		db, err := store.Open(ctx, config.DatabasePath)
+		if err == nil {
+			var count int64
+			count, err = db.RequeuePosts(ctx, *reindexAuthor)
+			err = errors.Join(err, db.Close())
+			if err == nil {
+				slog.Info("post metadata queued", "posts", count)
+				return
+			}
+		}
+		slog.Error("requeue post metadata", "error", err)
+		os.Exit(1)
+	}
 
 	if err := app.Run(ctx, config); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("labelview stopped", "error", err)

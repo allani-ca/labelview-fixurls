@@ -675,7 +675,8 @@ func TestUpgradeFromV1(t *testing.T) {
 		t.Fatal(err)
 	}
 	createdAt := "2026-01-01T12:00:00.500000000Z"
-	for i, uri := range []string{"did:plc:old-a", "did:plc:old-b"} {
+	const oldPost = "at://did:plc:old-b/app.bsky.feed.post/one"
+	for i, uri := range []string{"did:plc:old-a", oldPost} {
 		if _, err := db.ExecContext(ctx, `
 			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_did,
 				subject_uri, subject_cid, value, negated, created_at, expires_at, received_at, signature)
@@ -689,6 +690,10 @@ func TestUpgradeFromV1(t *testing.T) {
 	}
 
 	upgraded := openTestStore(t, path)
+	due, err := upgraded.DuePosts(ctx, time.Now(), 10)
+	if err != nil || len(due) != 1 || due[0] != oldPost {
+		t.Fatalf("upgrade lost historical post: %v %v", due, err)
+	}
 	page, err := upgraded.ListEvents(ctx, EventQuery{LabelerDID: "did:plc:labeler", Limit: 10})
 	if err != nil || len(page.Events) != 2 {
 		t.Fatalf("upgraded rows = %+v, %v", page, err)

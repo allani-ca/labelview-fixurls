@@ -228,6 +228,8 @@ type State struct {
 }
 
 type EventQuery struct {
+	// Subject selects labels received by a DID (including its profile record) or a specific record.
+	Subject    string
 	LabelerDID string
 	BeforeID   int64
 	Limit      int

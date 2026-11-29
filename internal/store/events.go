@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // ListServiceEvents returns stored labeler service declaration events in relay
@@ -47,16 +48,25 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 		return EventPage{}, ErrInvalidCursor
 	}
 
+	filter := "labeler_did = ?"
+	arguments := []any{query.LabelerDID}
+	if query.Subject != "" {
+		filter = "subject_uri = ?"
+		arguments = []any{query.Subject}
+		if strings.HasPrefix(query.Subject, "did:") {
+			filter = "subject_uri IN (?, ?)"
+			arguments = append(arguments, "at://"+query.Subject+"/app.bsky.actor.profile/self")
+		}
+	}
 	statement := `
 		SELECT id, sequence, upstream_sequence, batch_position, signature, labeler_did, subject_uri,
 			subject_cid, value, negated, created_at, expires_at, received_at, raw_cbor
-		FROM label_events WHERE labeler_did = ?`
-	arguments := []any{query.LabelerDID}
+		FROM label_events WHERE ` + filter
 	if query.BeforeID > 0 {
 		var createdKey string
 		err := s.db.QueryRowContext(ctx, `
-			SELECT created_key FROM label_events WHERE id = ? AND labeler_did = ?`,
-			query.BeforeID, query.LabelerDID).Scan(&createdKey)
+			SELECT created_key FROM label_events WHERE `+filter+` AND id = ?`,
+			append(append([]any{}, arguments...), query.BeforeID)...).Scan(&createdKey)
 		if errors.Is(err, sql.ErrNoRows) {
 			return EventPage{}, ErrInvalidCursor
 		}
