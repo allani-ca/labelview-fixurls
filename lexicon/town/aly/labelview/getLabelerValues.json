@@ -1,0 +1,98 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getLabelerValues",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List distinct label values emitted by a labeler DID across all target types (accounts, profiles, posts, lists, and other records), ordered by latest activity first. Includes undeclared, deprecated, and system label values observed in mirrored history. Results and counts reflect only events mirrored into this service.",
+      "parameters": {
+        "type": "params",
+        "required": ["labeler"],
+        "properties": {
+          "labeler": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the labeler whose emitted label values to list."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum results per page."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Opaque continuation cursor bound to this query."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["values"],
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Opaque cursor for the next page; absent when all emitted values have been returned."
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#labelValue"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest",
+          "description": "The query parameters are malformed."
+        },
+        {
+          "name": "InvalidCursor",
+          "description": "The cursor is not valid for this query."
+        },
+        {
+          "name": "InternalServerError",
+          "description": "The storage layer is unavailable."
+        }
+      ]
+    },
+    "labelValue": {
+      "type": "object",
+      "description": "Summary metrics for one distinct label value emitted by a labeler.",
+      "required": ["value", "latestActivityAt"],
+      "properties": {
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact label value."
+        },
+        "appliedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of mirrored non-negated label events with this value."
+        },
+        "negatedCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of mirrored negation (removal) events with this value."
+        },
+        "firstSeenAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Creation timestamp of the earliest mirrored event with this value."
+        },
+        "latestActivityAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Creation timestamp of the latest mirrored event with this value."
+        }
+      }
+    }
+  }
+}

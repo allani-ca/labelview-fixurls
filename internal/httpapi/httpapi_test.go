@@ -158,6 +158,10 @@ func (reader failingReader) ListActiveTargets(context.Context, store.TargetQuery
 	return nil, nil, reader.err
 }
 
+func (reader failingReader) ListLabelerValues(context.Context, store.LabelerValueQuery) ([]store.LabelerValue, *store.LabelerValuePosition, error) {
+	return nil, nil, reader.err
+}
+
 func (reader failingReader) ListRepoCollections(context.Context, string, bool) ([]store.CollectionCount, error) {
 	return nil, reader.err
 }
@@ -386,5 +390,72 @@ func TestGetLabelTargetsEndpoint(t *testing.T) {
 	acctPosts2 := fetch("labeler=did:plc:northsky&value=harassment&type=account&collection=app.bsky.feed.post&limit=1&cursor=" + acctPosts.Cursor)
 	if len(acctPosts2.Targets) != 1 || acctPosts2.Targets[0].Subject != "did:plc:a1" || acctPosts2.Cursor != "" {
 		t.Fatalf("acct+posts page 2 = %+v", acctPosts2)
+	}
+}
+
+func TestGetLabelerValuesEndpoint(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	if err := db.ApplyFrame(ctx, store.Frame{
+		Sequence: 1, ReceivedAt: base,
+		Events: []store.Event{
+			{UpstreamSequence: 1, BatchPosition: 0, LabelerDID: "did:plc:northsky", SubjectURI: "did:plc:a1", Value: "harassment", CreatedAt: base},
+			{UpstreamSequence: 2, BatchPosition: 1, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a1/app.bsky.feed.post/p1", Value: "harassment", CreatedAt: base.Add(2 * time.Minute)},
+			{UpstreamSequence: 3, BatchPosition: 2, LabelerDID: "did:plc:northsky", SubjectURI: "did:plc:a1", Value: "harassment", Negated: true, CreatedAt: base.Add(3 * time.Minute)},
+			{UpstreamSequence: 4, BatchPosition: 3, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a2/app.bsky.graph.list/l1", Value: "!hide", CreatedAt: base.Add(time.Minute)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := httpapi.New(db)
+	endpoint := "/xrpc/" + httpapi.GetLabelerValuesNSID
+
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=not-a-did", http.StatusBadRequest, "InvalidRequest")
+
+	type respShape struct {
+		Cursor string `json:"cursor"`
+		Values []struct {
+			Value        string `json:"value"`
+			AppliedCount int64  `json:"appliedCount"`
+			NegatedCount int64  `json:"negatedCount"`
+		} `json:"values"`
+	}
+	fetch := func(query string) respShape {
+		t.Helper()
+		res := request(handler, http.MethodGet, endpoint+"?"+query)
+		if res.Code != http.StatusOK {
+			t.Fatalf("GET ?%s = %d %s", query, res.Code, res.Body)
+		}
+		var out respShape
+		if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	p1 := fetch("labeler=did:plc:northsky&limit=1")
+	if len(p1.Values) != 1 || p1.Values[0].Value != "harassment" ||
+		p1.Values[0].AppliedCount != 2 || p1.Values[0].NegatedCount != 1 || p1.Cursor == "" {
+		t.Fatalf("page 1 = %+v", p1)
+	}
+	// Cursor rejects a different labeler.
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:other&cursor="+p1.Cursor, http.StatusBadRequest, "InvalidCursor")
+
+	p2 := fetch("labeler=did:plc:northsky&limit=1&cursor=" + p1.Cursor)
+	if len(p2.Values) != 1 || p2.Values[0].Value != "!hide" ||
+		p2.Values[0].AppliedCount != 1 || p2.Values[0].NegatedCount != 0 || p2.Cursor != "" {
+		t.Fatalf("page 2 = %+v", p2)
+	}
+
+	// Unknown labeler returns empty list.
+	empty := fetch("labeler=did:plc:unknown")
+	if len(empty.Values) != 0 || empty.Cursor != "" {
+		t.Fatalf("unknown labeler = %+v", empty)
 	}
 }

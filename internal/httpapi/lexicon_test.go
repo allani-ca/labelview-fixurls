@@ -28,6 +28,7 @@ var committedMethods = []string{
 	httpapi.GetLabelerNSID,
 	httpapi.GetLabelersNSID,
 	httpapi.GetLabelerEventsNSID,
+	httpapi.GetLabelerValuesNSID,
 	httpapi.GetOriginBackfillNSID,
 }
 
@@ -42,6 +43,7 @@ var emittedErrors = map[string][]string{
 	httpapi.GetLabelerNSID:         {"InvalidRequest", "LabelerNotFound", "InternalServerError"},
 	httpapi.GetLabelersNSID:        {"InvalidRequest", "InvalidCursor", "InternalServerError"},
 	httpapi.GetLabelerEventsNSID:   {"InvalidRequest", "InvalidCursor", "LabelerNotFound", "InternalServerError"},
+	httpapi.GetLabelerValuesNSID:   {"InvalidRequest", "InvalidCursor", "InternalServerError"},
 	httpapi.GetOriginBackfillNSID:  {"InvalidRequest", "InvalidCursor", "OriginNotFound", "InternalServerError"},
 }
 
@@ -306,6 +308,7 @@ func TestResponsesConformToCommittedLexicons(t *testing.T) {
 		httpapi.GetLabelerNSID:         "/xrpc/" + httpapi.GetLabelerNSID + "?labeler=" + url.QueryEscape("did:plc:labeler"),
 		httpapi.GetLabelersNSID:        "/xrpc/" + httpapi.GetLabelersNSID + "?limit=50",
 		httpapi.GetLabelerEventsNSID:   "/xrpc/" + httpapi.GetLabelerEventsNSID + "?labeler=" + url.QueryEscape("did:plc:labeler") + "&limit=50",
+		httpapi.GetLabelerValuesNSID:   "/xrpc/" + httpapi.GetLabelerValuesNSID + "?labeler=" + url.QueryEscape("did:plc:labeler") + "&limit=50",
 		httpapi.GetOriginBackfillNSID:  "/xrpc/" + httpapi.GetOriginBackfillNSID + "?limit=50",
 	}
 	for _, nsid := range committedMethods {

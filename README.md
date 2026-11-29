@@ -23,6 +23,7 @@ All query methods live under `/xrpc/` in the `town.aly.labelview` namespace (Lex
 | `GET /xrpc/town.aly.labelview.getLabeledRecords`  | List distinct labeled records for a repository `did` (optional `collection`, `includeDeleted`, `reverse`) across all lexicons |
 | `GET /xrpc/town.aly.labelview.getRepoCollections` | Summarize per-collection labeled record counts for a repository `did` (optional `includeDeleted`)                             |
 | `GET /xrpc/town.aly.labelview.getLabelerEvents`   | Paginated label event history for one labeler DID (newest first)                                                              |
+| `GET /xrpc/town.aly.labelview.getLabelerValues`   | Distinct label values emitted by a labeler DID with counts and first/latest activity timestamps                               |
 | `GET /xrpc/town.aly.labelview.getLabelers`        | Paginated directory of mirrored labelers in ascending DID order                                                               |
 | `GET /xrpc/town.aly.labelview.getLabeler`         | Registry metadata for a single labeler DID                                                                                    |
 | `GET /xrpc/town.aly.labelview.getOriginBackfill`  | Per-labeler origin backfill status, coverage, and provenance                                                                  |

@@ -27,6 +27,19 @@ type targetResponse struct {
 	LatestActivityAt string `json:"latestActivityAt"`
 }
 
+type labelerValueCursor struct {
+	Scope string `json:"s"`
+	store.LabelerValuePosition
+}
+
+type labelerValueResponse struct {
+	Value            string `json:"value"`
+	AppliedCount     int64  `json:"appliedCount"`
+	NegatedCount     int64  `json:"negatedCount"`
+	FirstSeenAt      string `json:"firstSeenAt"`
+	LatestActivityAt string `json:"latestActivityAt"`
+}
+
 type accountResponse struct {
 	DID              string `json:"did"`
 	LatestActivityAt string `json:"latestActivityAt"`
@@ -229,6 +242,67 @@ func (api api) getLabelTargets(w http.ResponseWriter, r *http.Request) {
 	}
 	if next != nil {
 		raw, _ := json.Marshal(targetCursor{Scope: scope, TargetPosition: *next})
+		response.Cursor = base64.RawURLEncoding.EncodeToString(raw)
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (api api) getLabelerValues(w http.ResponseWriter, r *http.Request) {
+	values, err := parseXRPCQuery(r.URL.RawQuery, "labeler", "limit", "cursor")
+	if err != nil {
+		writeXRPCFailure(w, err)
+		return
+	}
+	labeler, err := parseLabelerParam(values)
+	if err != nil {
+		writeXRPCFailure(w, err)
+		return
+	}
+	limit, err := parseLimit(values)
+	if err != nil {
+		writeXRPCFailure(w, err)
+		return
+	}
+
+	scope := cursorScope(GetLabelerValuesNSID, labeler)
+	var before labelerValueCursor
+	if cursors, ok := values["cursor"]; ok {
+		if len(cursors) != 1 {
+			writeXRPCFailure(w, invalidRequest("cursor must appear once"))
+			return
+		}
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(cursors[0])
+		if err != nil || json.Unmarshal(raw, &before) != nil || before.Scope != scope || before.Value == "" {
+			writeXRPCFailure(w, invalidCursor("cursor is not valid for this query"))
+			return
+		}
+	}
+
+	items, next, err := api.reader.ListLabelerValues(r.Context(), store.LabelerValueQuery{
+		LabelerDID: labeler,
+		Before:     before.LabelerValuePosition,
+		Limit:      limit,
+	})
+	if err != nil {
+		writeXRPCFailure(w, err)
+		return
+	}
+
+	response := struct {
+		Cursor string                 `json:"cursor,omitempty"`
+		Values []labelerValueResponse `json:"values"`
+	}{Values: make([]labelerValueResponse, 0, len(items))}
+	for _, item := range items {
+		response.Values = append(response.Values, labelerValueResponse{
+			Value:            item.Value,
+			AppliedCount:     item.AppliedCount,
+			NegatedCount:     item.NegatedCount,
+			FirstSeenAt:      item.FirstSeenAt.UTC().Format(time.RFC3339Nano),
+			LatestActivityAt: item.LatestActivityAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	if next != nil {
+		raw, _ := json.Marshal(labelerValueCursor{Scope: scope, LabelerValuePosition: *next})
 		response.Cursor = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	writeJSON(w, http.StatusOK, response)

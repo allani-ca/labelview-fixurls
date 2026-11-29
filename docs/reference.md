@@ -67,6 +67,25 @@ Errors: `InvalidRequest` (`400` or `405`), `LabelerNotFound` (`404`), `InternalS
 
 Pass `subject` as a DID or a record AT-URI. A DID includes labels targeting the account itself and its `app.bsky.actor.profile/self` record. A record URI matches exactly. Optionally pass repeatable `labeler` DID parameters to filter results to specific labelers, and `reverse=true` to return events oldest-first instead of newest-first. Accepts `limit` (`1`–`200`, default `50`) and an opaque `cursor` bound to the query parameters. Unknown subjects return an empty array.
 
+### `GET /xrpc/town.aly.labelview.getLabelerValues`
+
+Lists distinct label values emitted by a labeler DID across all target types (accounts, profiles, posts, lists, and other records), ordered newest activity first (ties broken by ascending label value). Includes undeclared, deprecated, and system label values (such as `!hide` or `!warn`) observed in mirrored history.
+
+Parameters:
+
+- `labeler`: Required issuer DID (`format: did`).
+- `limit`: Optional integer from `1` to `200`. Default `50`.
+- `cursor`: Optional opaque continuation cursor bound to `labeler`.
+
+Response (`200 OK`):
+
+- `values`: Array of `{ "value": "<string>", "appliedCount": <int>, "negatedCount": <int>, "firstSeenAt": "<datetime>", "latestActivityAt": "<datetime>" }` objects. Unknown labelers return an empty array.
+- `cursor`: Present only when another page exists.
+
+Coverage caveats: values, counts, and timestamps reflect only events mirrored into SQLite; relay gaps or incomplete origin backfill can omit values or undercount events until coverage is complete.
+
+Errors: `InvalidRequest` (`400` or `405`), `InvalidCursor` (`400`), `InternalServerError` (`500`).
+
 ### `GET /xrpc/town.aly.labelview.getLabelTargets`
 
 Lists currently active targets (accounts and/or records across any AT Protocol collection) for an issuer DID and exact label value, ordered newest activity first. Account DIDs and `app.bsky.actor.profile/self` records resolve removals and expirations independently before combining into one account DID row; all other record AT-URIs retain their original URI and optional version `subjectCid` (with removals and expirations resolved per `(subject_uri, subject_cid)` version).

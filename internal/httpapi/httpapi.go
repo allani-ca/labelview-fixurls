@@ -31,6 +31,7 @@ const (
 	GetLabelerNSID         = "town.aly.labelview.getLabeler"
 	GetLabelersNSID        = "town.aly.labelview.getLabelers"
 	GetLabelerEventsNSID   = "town.aly.labelview.getLabelerEvents"
+	GetLabelerValuesNSID   = "town.aly.labelview.getLabelerValues"
 	GetOriginBackfillNSID  = "town.aly.labelview.getOriginBackfill"
 )
 
@@ -46,6 +47,7 @@ type Reader interface {
 	ListLabeledRecords(context.Context, store.RecordQuery) ([]store.IndexedRecord, *store.RecordPosition, error)
 	ListLabeledAccounts(context.Context, store.AccountQuery) ([]store.LabeledAccount, *store.AccountPosition, error)
 	ListActiveTargets(context.Context, store.TargetQuery) ([]store.ActiveTarget, *store.TargetPosition, error)
+	ListLabelerValues(context.Context, store.LabelerValueQuery) ([]store.LabelerValue, *store.LabelerValuePosition, error)
 	ListRepoCollections(context.Context, string, bool) ([]store.CollectionCount, error)
 	GetLabeler(context.Context, string) (store.Labeler, bool, error)
 	ListLabelers(context.Context, store.LabelerQuery) (store.LabelerPage, error)
@@ -158,6 +160,8 @@ func (api api) xrpc(w http.ResponseWriter, r *http.Request) {
 		api.getLabeledAccounts(w, r)
 	case GetLabelTargetsNSID:
 		api.getLabelTargets(w, r)
+	case GetLabelerValuesNSID:
+		api.getLabelerValues(w, r)
 	case GetRepoCollectionsNSID:
 		api.getRepoCollections(w, r)
 	case GetOriginBackfillNSID:
