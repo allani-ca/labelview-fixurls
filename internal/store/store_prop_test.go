@@ -34,6 +34,7 @@ type modelEvent struct {
 	createdAt  time.Time
 	createdKey string
 	expiresAt  *time.Time
+	signature  []byte
 	rawCBOR    []byte
 	via        int
 }
@@ -68,10 +69,11 @@ type modelOrigin struct {
 }
 
 type storeStateMachine struct {
-	t            *testing.T
-	dbPath       string
-	storeRawCBOR bool
-	db           *Store
+	t               *testing.T
+	dbPath          string
+	storeRawCBOR    bool
+	storeSignatures bool
+	db              *Store
 
 	// Independent reference model using plain Go maps and slices.
 	relayCursor int64
@@ -284,7 +286,10 @@ func (m *storeStateMachine) ApplyRelayFrame(t *rapid.T) {
 		}
 		m.canonical[ck] = true
 		m.nextEventID++
-		var raw []byte
+		var sig, raw []byte
+		if m.storeSignatures {
+			sig = ev.Signature
+		}
 		if m.storeRawCBOR {
 			raw = ev.RawCBOR
 		}
@@ -293,7 +298,7 @@ func (m *storeStateMachine) ApplyRelayFrame(t *rapid.T) {
 			id: m.nextEventID, sequence: seq, labelerDID: ev.LabelerDID,
 			subjectURI: ev.SubjectURI, subjectCID: ev.SubjectCID, value: ev.Value,
 			negated: ev.Negated, createdAt: ev.CreatedAt, createdKey: evKey,
-			expiresAt: ev.ExpiresAt, rawCBOR: raw, via: ViaRelay,
+			expiresAt: ev.ExpiresAt, signature: sig, rawCBOR: raw, via: ViaRelay,
 		})
 		m.maybeQueueRecord(ev.SubjectURI, evKey)
 	}
@@ -458,7 +463,10 @@ func (m *storeStateMachine) ApplyOriginBatch(t *rapid.T) {
 			m.canonical[ck] = true
 			m.nextEventID++
 			wantApplied++
-			var raw []byte
+			var sig, raw []byte
+			if m.storeSignatures {
+				sig = ev.Signature
+			}
 			if m.storeRawCBOR {
 				raw = ev.RawCBOR
 			}
@@ -467,7 +475,7 @@ func (m *storeStateMachine) ApplyOriginBatch(t *rapid.T) {
 				id: m.nextEventID, sequence: 0, labelerDID: ev.LabelerDID,
 				subjectURI: ev.SubjectURI, subjectCID: ev.SubjectCID, value: ev.Value,
 				negated: ev.Negated, createdAt: ev.CreatedAt, createdKey: evKey,
-				expiresAt: ev.ExpiresAt, rawCBOR: raw, via: ViaOrigin,
+				expiresAt: ev.ExpiresAt, signature: sig, rawCBOR: raw, via: ViaOrigin,
 			})
 			m.maybeQueueRecord(ev.SubjectURI, evKey)
 		}
@@ -626,7 +634,10 @@ func (m *storeStateMachine) ReopenDatabase(t *rapid.T) {
 	if err := m.db.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	db, err := OpenWithOptions(ctx, m.dbPath, Options{StoreRawCBOR: m.storeRawCBOR})
+	db, err := OpenWithOptions(ctx, m.dbPath, Options{
+		StoreRawCBOR:    m.storeRawCBOR,
+		StoreSignatures: m.storeSignatures,
+	})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -862,6 +873,7 @@ func assertEventsMatch(t *rapid.T, scope string, got []Event, want []modelEvent)
 		if g.LabelerDID != w.labelerDID || g.SubjectURI != w.subjectURI ||
 			g.SubjectCID != w.subjectCID || g.Value != w.value ||
 			g.Negated != w.negated || !g.CreatedAt.Equal(w.createdAt) ||
+			!bytes.Equal(g.Signature, w.signature) ||
 			!bytes.Equal(g.RawCBOR, w.rawCBOR) || g.Sequence != w.sequence {
 			t.Fatalf("%s event[%d] mismatch:\n got=%+v\nwant=%+v", scope, i, g, w)
 		}
@@ -872,25 +884,30 @@ func TestStoreStatefulModelProperty(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		dbPath := filepath.Join(t.TempDir(), "model.db")
 		storeRaw := rapid.Bool().Draw(rt, "storeRawCBOR")
-		db, err := OpenWithOptions(context.Background(), dbPath, Options{StoreRawCBOR: storeRaw})
+		storeSig := rapid.Bool().Draw(rt, "storeSignatures")
+		db, err := OpenWithOptions(context.Background(), dbPath, Options{
+			StoreRawCBOR:    storeRaw,
+			StoreSignatures: storeSig,
+		})
 		if err != nil {
 			rt.Fatal(err)
 		}
 		defer func() { _ = db.Close() }()
 
 		sm := &storeStateMachine{
-			t:            t,
-			dbPath:       dbPath,
-			storeRawCBOR: storeRaw,
-			db:           db,
-			canonical:    map[modelCanonicalKey]bool{},
-			labelers:     map[string]Labeler{},
-			delisted:     map[string]bool{},
-			origins:      map[string]*modelOrigin{},
-			records:      map[string]*modelRecord{},
-			gaps:         map[[2]int64]map[string]bool{},
-			quarantined:  map[int64]QuarantinedFrame{},
-			services:     map[int64]ServiceEvent{},
+			t:               t,
+			dbPath:          dbPath,
+			storeRawCBOR:    storeRaw,
+			storeSignatures: storeSig,
+			db:              db,
+			canonical:       map[modelCanonicalKey]bool{},
+			labelers:        map[string]Labeler{},
+			delisted:        map[string]bool{},
+			origins:         map[string]*modelOrigin{},
+			records:         map[string]*modelRecord{},
+			gaps:            map[[2]int64]map[string]bool{},
+			quarantined:     map[int64]QuarantinedFrame{},
+			services:        map[int64]ServiceEvent{},
 		}
 		rt.Repeat(rapid.StateMachineActions(sm))
 	})

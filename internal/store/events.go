@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 )
 
 // ListServiceEvents returns stored labeler service declaration events in relay
@@ -96,15 +97,18 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 	}
 	statement := `
 		SELECT e.id, e.sequence, e.upstream_sequence, e.batch_position, e.signature, l.did, e.subject_uri,
-			e.subject_cid, e.value, e.negated, e.created_at, e.expires_at, e.received_at, e.raw_cbor
+			e.subject_cid, e.value, e.negated,
+			e.created_sec, e.created_nsec, e.expires_sec, e.expires_nsec,
+			e.received_sec, e.received_nsec, e.raw_cbor
 		FROM label_events e
 		JOIN labeler_ids l ON l.id = e.labeler_id
 		WHERE ` + filter
 	if query.BeforeID > 0 {
-		var createdKey string
+		var createdSec, createdNsec int64
+		var createdSub string
 		err := s.db.QueryRowContext(ctx, `
-			SELECT e.created_key FROM label_events e WHERE `+filter+` AND e.id = ?`,
-			append(append([]any{}, arguments...), query.BeforeID)...).Scan(&createdKey)
+			SELECT e.created_sec, e.created_nsec, e.created_sub FROM label_events e WHERE `+filter+` AND e.id = ?`,
+			append(append([]any{}, arguments...), query.BeforeID)...).Scan(&createdSec, &createdNsec, &createdSub)
 		if errors.Is(err, sql.ErrNoRows) {
 			return EventPage{}, ErrInvalidCursor
 		}
@@ -115,12 +119,12 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 		if query.Reverse {
 			cmp = ">"
 		}
-		statement += " AND (e.created_key, e.id) " + cmp + " (?, ?)"
-		arguments = append(arguments, createdKey, query.BeforeID)
+		statement += " AND (e.created_sec, e.created_nsec, e.created_sub, e.id) " + cmp + " (?, ?, ?, ?)"
+		arguments = append(arguments, createdSec, createdNsec, createdSub, query.BeforeID)
 	}
-	order := " ORDER BY e.created_key DESC, e.id DESC LIMIT ?"
+	order := " ORDER BY e.created_sec DESC, e.created_nsec DESC, e.created_sub DESC, e.id DESC LIMIT ?"
 	if query.Reverse {
-		order = " ORDER BY e.created_key ASC, e.id ASC LIMIT ?"
+		order = " ORDER BY e.created_sec ASC, e.created_nsec ASC, e.created_sub ASC, e.id ASC LIMIT ?"
 	}
 	statement += order
 	arguments = append(arguments, query.Limit+1)
@@ -148,31 +152,25 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 
 func scanEvent(rows *sql.Rows) (Event, error) {
 	var event Event
-	var sequence sql.NullInt64
-	var createdAt, receivedAt, expiresAt string
+	var sequence, expiresSec sql.NullInt64
+	var createdSec, createdNsec, expiresNsec, receivedSec, receivedNsec int64
 	err := rows.Scan(&event.ID, &sequence, &event.UpstreamSequence,
 		&event.BatchPosition, &event.Signature, &event.LabelerDID, &event.SubjectURI,
-		&event.SubjectCID, &event.Value, &event.Negated, &createdAt, &expiresAt,
-		&receivedAt, &event.RawCBOR)
+		&event.SubjectCID, &event.Value, &event.Negated,
+		&createdSec, &createdNsec, &expiresSec, &expiresNsec,
+		&receivedSec, &receivedNsec, &event.RawCBOR)
 	if err != nil {
 		return Event{}, err
 	}
 	if sequence.Valid {
 		event.Sequence = sequence.Int64
 	}
-	event.CreatedAt, err = decodeTime(createdAt)
-	if err != nil {
-		return Event{}, err
+	event.CreatedAt = time.Unix(createdSec, createdNsec).UTC()
+	if receivedSec != 0 || receivedNsec != 0 {
+		event.ReceivedAt = time.Unix(receivedSec, receivedNsec).UTC()
 	}
-	event.ReceivedAt, err = decodeTime(receivedAt)
-	if err != nil {
-		return Event{}, err
-	}
-	if expiresAt != "" {
-		value, err := decodeTime(expiresAt)
-		if err != nil {
-			return Event{}, err
-		}
+	if expiresSec.Valid {
+		value := time.Unix(expiresSec.Int64, expiresNsec).UTC()
 		event.ExpiresAt = &value
 	}
 	return event, nil

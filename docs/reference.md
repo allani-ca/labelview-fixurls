@@ -23,6 +23,7 @@ CLI flags take precedence over environment variables. Empty environment variable
 | `-record-workers`       | `LABELVIEW_RECORD_WORKERS`       | `8`                                                     | Maximum concurrent labeled record metadata lookups.                                                                                                                              |
 | `-sqlite-cache-mb`      | `LABELVIEW_SQLITE_CACHE_MB`      | `64`                                                    | SQLite page cache size (`PRAGMA cache_size`) in MiB.                                                                                                                             |
 | `-store-raw-cbor`       | `LABELVIEW_STORE_RAW_CBOR`       | `true`                                                  | Persist verbatim label CBOR in `label_events.raw_cbor`. Set `false` to save disk space when raw CBOR archival is not needed.                                                     |
+| `-store-signatures`     | `LABELVIEW_STORE_SIGNATURES`     | `true`                                                  | Persist label cryptographic signatures in `label_events.signature`. Set `false` to save disk space when signature archival is not needed.                                        |
 
 The `-reindex-records` command queues every stored labeled record URI for lookup and exits with the count. Use `-reindex-repo <DID>` to queue only that repository.
 
@@ -159,7 +160,7 @@ Response fields (`200 OK`):
 
 `store.OpenWithOptions` opens a single serialized connection (`SetMaxOpenConns(1)`), enables `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA temp_store = MEMORY`, `PRAGMA cache_size = -<sqlite-cache-mb*1024>`, `PRAGMA journal_size_limit = 67108864`, `PRAGMA wal_autocheckpoint = 4000`, and `PRAGMA mmap_size = 268435456`, and applies embedded Goose migrations in `internal/store/migrations/`.
 
-Migration 5 interns labeler DIDs into `labeler_ids`, replaces the multi-column canonical text index with a 16-byte SHA-256 `canonical_hash` unique BLOB index, and stores trimmed `created_key` / `labeled_posts.created_at` values (no trailing fractional zeros or `Z`) while preserving exact lexicographic chronological order. Setting `-store-raw-cbor=false` omits `label_events.raw_cbor` on new writes to reduce database size.
+Migration 5 interns labeler DIDs into `labeler_ids` and replaces the multi-column canonical text index with a 16-byte SHA-256 `canonical_hash` unique BLOB index. Migration 7 stores `label_events` timestamps (`created_at`, `expires_at`, `received_at`) as compact integer seconds/nanoseconds (plus an empty-by-default sub-nanosecond tail) across both the table and secondary indexes. Setting `-store-raw-cbor=false` and `-store-signatures=false` omits `label_events.raw_cbor` and `label_events.signature` on new writes to reduce database size.
 
 ### Relay mirror
 

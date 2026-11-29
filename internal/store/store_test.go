@@ -123,8 +123,8 @@ func TestEmptyLabelerDIDRollsBackFrame(t *testing.T) {
 }
 
 // TestUpgradeFromV1 checks the real schema upgrade path from migration v1
-// through v5 compact storage, preserving events, post queueing, sub-nanosecond
-// ordering, canonical deduplication, and origin backfill.
+// through v7 compact integer timestamps, preserving events, expires_at,
+// signatures, record queueing, sub-nanosecond ordering, and canonical dedup.
 func TestUpgradeFromV1(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "upgrade.db")
@@ -144,13 +144,21 @@ func TestUpgradeFromV1(t *testing.T) {
 		t.Fatal(err)
 	}
 	createdAt := "2026-01-01T12:00:00.500000000Z"
+	expiresAt := "2026-06-01T00:00:00.125000000Z"
+	sig := []byte{0xde, 0xad, 0xbe, 0xef}
 	const oldPost = "at://did:plc:old-b/app.bsky.feed.post/one"
 	for i, uri := range []string{"did:plc:old-a", oldPost} {
+		var exp any
+		var rowSig any
+		if i == 1 {
+			exp = expiresAt
+			rowSig = sig
+		}
 		if _, err := rawDB.ExecContext(ctx, `
 			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_did,
 				subject_uri, subject_cid, value, negated, created_at, expires_at, received_at, signature)
-			VALUES (?, ?, ?, 'did:plc:labeler', ?, '', 'old', 0, ?, NULL, '2026-01-01T13:00:00.000000000Z', NULL)`,
-			100+i, int64(10+i), i, uri, createdAt); err != nil {
+			VALUES (?, ?, ?, 'did:plc:labeler', ?, '', 'old', 0, ?, ?, '2026-01-01T13:00:00.000000000Z', ?)`,
+			100+i, int64(10+i), i, uri, createdAt, exp, rowSig); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -166,6 +174,13 @@ func TestUpgradeFromV1(t *testing.T) {
 	page, err := upgraded.ListEvents(ctx, EventQuery{LabelerDID: "did:plc:labeler", Limit: 10})
 	if err != nil || len(page.Events) != 2 {
 		t.Fatalf("upgraded rows = %+v, %v", page, err)
+	}
+	wantExp := time.Date(2026, 6, 1, 0, 0, 0, 125000000, time.UTC)
+	if page.Events[0].SubjectURI != oldPost || page.Events[0].ExpiresAt == nil || !page.Events[0].ExpiresAt.Equal(wantExp) || string(page.Events[0].Signature) != string(sig) {
+		t.Fatalf("upgraded event metadata = %+v, want expires=%v sig=%x", page.Events[0], wantExp, sig)
+	}
+	if page.Events[1].ExpiresAt != nil || len(page.Events[1].Signature) != 0 {
+		t.Fatalf("upgraded event with NULL expires/sig = %+v", page.Events[1])
 	}
 
 	// Fresh sub-nanosecond row orders cleanly against migrated rows.

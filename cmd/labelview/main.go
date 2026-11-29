@@ -67,13 +67,16 @@ func main() {
 		"concurrent labeled record metadata lookups")
 	flag.IntVar(&config.SQLiteCacheMB, "sqlite-cache-mb", envInt("LABELVIEW_SQLITE_CACHE_MB", store.DefaultCacheSizeMB),
 		"SQLite page cache size in MiB")
-	var storeRawCBOR bool
+	var storeRawCBOR, storeSignatures bool
 	flag.BoolVar(&storeRawCBOR, "store-raw-cbor", envBool("LABELVIEW_STORE_RAW_CBOR", true),
 		"store verbatim label CBOR bytes in label_events.raw_cbor")
+	flag.BoolVar(&storeSignatures, "store-signatures", envBool("LABELVIEW_STORE_SIGNATURES", true),
+		"store label cryptographic signatures in label_events.signature")
 	reindexRecords := flag.Bool("reindex-records", false, "requeue all indexed record metadata in the selected database and exit")
 	reindexRepo := flag.String("reindex-repo", "", "requeue record metadata for this repository DID and exit")
 	flag.Parse()
 	config.OmitRawCBOR = !storeRawCBOR
+	config.OmitSignatures = !storeSignatures
 	if *reindexRepo != "" {
 		if _, err := syntax.ParseDID(*reindexRepo); err != nil {
 			slog.Error("invalid reindex repo DID", "error", err)

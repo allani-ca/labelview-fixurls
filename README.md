@@ -97,7 +97,7 @@ docker run -d \
   ghcr.io/alyraffauf/labelview:latest
 ```
 
-To reduce disk usage when verbatim label CBOR archival is not required, set `-store-raw-cbor=false` (`LABELVIEW_STORE_RAW_CBOR=false`).
+To reduce disk usage when verbatim label CBOR and cryptographic signature archival are not required, set `-store-raw-cbor=false -store-signatures=false` (`LABELVIEW_STORE_RAW_CBOR=false`, `LABELVIEW_STORE_SIGNATURES=false`).
 
 ## Testing
 

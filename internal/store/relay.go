@@ -42,20 +42,31 @@ func (s *Store) ApplyFrame(ctx context.Context, frame Frame) error {
 			receivedAt = frame.ReceivedAt
 		}
 		var expiresAt string
+		var expiresSec any
+		var expiresNsec int64
 		if event.ExpiresAt != nil {
-			expiresAt = encodeTime(*event.ExpiresAt)
+			expUTC := event.ExpiresAt.UTC()
+			expiresAt = encodeTime(expUTC)
+			expiresSec = expUTC.Unix()
+			expiresNsec = int64(expUTC.Nanosecond())
 		}
-		createdAt := encodeTime(event.CreatedAt)
-		createdKey := event.CreatedKey
-		if createdKey == "" {
-			createdKey = creationKeyFromTime(event.CreatedAt)
-		} else {
-			createdKey = NormalizeCreationKey(createdKey)
+		createdUTC := event.CreatedAt.UTC()
+		createdAt := encodeTime(createdUTC)
+		createdSub := extractSubNano(event.CreatedKey)
+		var receivedSec, receivedNsec int64
+		if !receivedAt.IsZero() {
+			recUTC := receivedAt.UTC()
+			receivedSec = recUTC.Unix()
+			receivedNsec = int64(recUTC.Nanosecond())
 		}
 		labelerID, err := s.ensureLabelerID(ctx, tx, event.LabelerDID, pendingLabelers)
 		if err != nil {
 			return fmt.Errorf("insert label at position %d in relay frame %d: %w",
 				event.BatchPosition, frame.Sequence, err)
+		}
+		var signature []byte
+		if s.storeSignatures {
+			signature = event.Signature
 		}
 		var rawCBOR []byte
 		if s.storeRawCBOR {
@@ -68,14 +79,19 @@ func (s *Store) ApplyFrame(ctx context.Context, frame Frame) error {
 		// cursor claim proceed either way.
 		_, err = tx.ExecContext(ctx, `
 			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_id,
-				subject_uri, subject_cid, value, negated, created_at, created_key, expires_at,
-				received_at, signature, raw_cbor, via, canonical_hash)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				subject_uri, subject_cid, value, negated,
+				created_sec, created_nsec, created_sub,
+				expires_sec, expires_nsec,
+				received_sec, received_nsec,
+				signature, raw_cbor, via, canonical_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT DO NOTHING`,
 			frame.Sequence, event.UpstreamSequence, event.BatchPosition, labelerID,
 			event.SubjectURI, event.SubjectCID, event.Value, event.Negated,
-			createdAt, createdKey, expiresAt,
-			encodeTime(receivedAt), event.Signature, rawCBOR, ViaRelay, hash)
+			createdUTC.Unix(), int64(createdUTC.Nanosecond()), createdSub,
+			expiresSec, expiresNsec,
+			receivedSec, receivedNsec,
+			signature, rawCBOR, ViaRelay, hash)
 		if err != nil {
 			return fmt.Errorf("insert label at position %d in relay frame %d: %w",
 				event.BatchPosition, frame.Sequence, err)

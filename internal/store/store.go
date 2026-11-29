@@ -40,13 +40,17 @@ type Options struct {
 	CacheSizeMB int
 	// StoreRawCBOR persists verbatim label CBOR in label_events.raw_cbor.
 	StoreRawCBOR bool
+	// StoreSignatures persists label cryptographic signatures in
+	// label_events.signature.
+	StoreSignatures bool
 }
 
 type Store struct {
-	db           *sql.DB
-	storeRawCBOR bool
-	labelerMu    sync.RWMutex
-	labelerIDs   map[string]int64
+	db              *sql.DB
+	storeRawCBOR    bool
+	storeSignatures bool
+	labelerMu       sync.RWMutex
+	labelerIDs      map[string]int64
 }
 
 type Labeler struct {
@@ -289,7 +293,52 @@ func registerSQLiteFuncs() {
 				), nil
 			},
 		)
+		_ = sqlite.RegisterDeterministicScalarFunction(
+			"labelview_time_sec", 1,
+			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+				s := valueAsString(args[0])
+				if s == "" {
+					return int64(0), nil
+				}
+				t, err := time.Parse(time.RFC3339Nano, s)
+				if err != nil {
+					return nil, err
+				}
+				return t.UTC().Unix(), nil
+			},
+		)
+		_ = sqlite.RegisterDeterministicScalarFunction(
+			"labelview_time_nsec", 1,
+			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+				s := valueAsString(args[0])
+				if s == "" {
+					return int64(0), nil
+				}
+				t, err := time.Parse(time.RFC3339Nano, s)
+				if err != nil {
+					return nil, err
+				}
+				return int64(t.UTC().Nanosecond()), nil
+			},
+		)
+		_ = sqlite.RegisterDeterministicScalarFunction(
+			"labelview_time_sub", 1,
+			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+				return extractSubNano(valueAsString(args[0])), nil
+			},
+		)
 	})
+}
+
+// extractSubNano extracts any trimmed fractional-second digits beyond the
+// ninth (nanosecond) digit from a creation key. Empty for >=99.9999% of labels.
+func extractSubNano(key string) string {
+	key = NormalizeCreationKey(key)
+	_, frac, ok := strings.Cut(key, ".")
+	if !ok || len(frac) <= 9 {
+		return ""
+	}
+	return strings.TrimRight(frac[9:], "0")
 }
 
 func valueAsString(v driver.Value) string {
@@ -329,8 +378,9 @@ func canonicalHash(labelerDID, subjectURI, subjectCID, value string, negated boo
 
 func Open(ctx context.Context, path string) (*Store, error) {
 	return OpenWithOptions(ctx, path, Options{
-		CacheSizeMB:  DefaultCacheSizeMB,
-		StoreRawCBOR: true,
+		CacheSizeMB:     DefaultCacheSizeMB,
+		StoreRawCBOR:    true,
+		StoreSignatures: true,
 	})
 }
 
@@ -355,9 +405,10 @@ func OpenWithOptions(ctx context.Context, path string, opts Options) (*Store, er
 		return nil, err
 	}
 	return &Store{
-		db:           db,
-		storeRawCBOR: opts.StoreRawCBOR,
-		labelerIDs:   make(map[string]int64),
+		db:              db,
+		storeRawCBOR:    opts.StoreRawCBOR,
+		storeSignatures: opts.StoreSignatures,
+		labelerIDs:      make(map[string]int64),
 	}, nil
 }
 

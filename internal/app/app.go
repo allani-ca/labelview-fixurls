@@ -86,6 +86,9 @@ type Config struct {
 	// OmitRawCBOR skips persisting verbatim label CBOR in label_events.raw_cbor
 	// to reduce database size when raw CBOR archival is not needed.
 	OmitRawCBOR bool
+	// OmitSignatures skips persisting label signatures in label_events.signature
+	// to reduce database size when cryptographic signature archival is not needed.
+	OmitSignatures bool
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -112,8 +115,9 @@ func Run(ctx context.Context, config Config) error {
 	}
 
 	db, err := store.OpenWithOptions(ctx, databasePath, store.Options{
-		CacheSizeMB:  config.SQLiteCacheMB,
-		StoreRawCBOR: !config.OmitRawCBOR,
+		CacheSizeMB:     config.SQLiteCacheMB,
+		StoreRawCBOR:    !config.OmitRawCBOR,
+		StoreSignatures: !config.OmitSignatures,
 	})
 	if err != nil {
 		return err

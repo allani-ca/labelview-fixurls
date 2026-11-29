@@ -112,9 +112,12 @@ func (s *Store) ApplyOriginFrames(ctx context.Context, frames []OriginFrame) (ap
 
 	insertStmt, err := tx.PrepareContext(ctx, `
 		INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_id,
-			subject_uri, subject_cid, value, negated, created_at, created_key, expires_at,
-			received_at, signature, raw_cbor, via, canonical_hash)
-		VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			subject_uri, subject_cid, value, negated,
+			created_sec, created_nsec, created_sub,
+			expires_sec, expires_nsec,
+			received_sec, received_nsec,
+			signature, raw_cbor, via, canonical_hash)
+		VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT DO NOTHING`)
 	if err != nil {
 		return 0, 0, fmt.Errorf("prepare origin label insert: %w", err)
@@ -144,22 +147,33 @@ func (s *Store) ApplyOriginFrames(ctx context.Context, frames []OriginFrame) (ap
 			continue
 		}
 
+		var receivedSec, receivedNsec int64
+		if !frame.ReceivedAt.IsZero() {
+			recUTC := frame.ReceivedAt.UTC()
+			receivedSec = recUTC.Unix()
+			receivedNsec = int64(recUTC.Nanosecond())
+		}
 		for position, event := range frame.Events {
 			var expiresAt string
+			var expiresSec any
+			var expiresNsec int64
 			if event.ExpiresAt != nil {
-				expiresAt = encodeTime(*event.ExpiresAt)
+				expUTC := event.ExpiresAt.UTC()
+				expiresAt = encodeTime(expUTC)
+				expiresSec = expUTC.Unix()
+				expiresNsec = int64(expUTC.Nanosecond())
 			}
-			createdAt := encodeTime(event.CreatedAt)
-			createdKey := event.CreatedKey
-			if createdKey == "" {
-				createdKey = creationKeyFromTime(event.CreatedAt)
-			} else {
-				createdKey = NormalizeCreationKey(createdKey)
-			}
+			createdUTC := event.CreatedAt.UTC()
+			createdAt := encodeTime(createdUTC)
+			createdSub := extractSubNano(event.CreatedKey)
 			labelerID, err := s.ensureLabelerID(ctx, tx, event.LabelerDID, pendingLabelers)
 			if err != nil {
 				return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
 					position, frame.Seq, err)
+			}
+			var signature []byte
+			if s.storeSignatures {
+				signature = event.Signature
 			}
 			var rawCBOR []byte
 			if s.storeRawCBOR {
@@ -170,8 +184,10 @@ func (s *Store) ApplyOriginFrames(ctx context.Context, frames []OriginFrame) (ap
 			insert, err := insertStmt.ExecContext(ctx,
 				event.UpstreamSequence, position, labelerID,
 				event.SubjectURI, event.SubjectCID, event.Value, event.Negated,
-				createdAt, createdKey, expiresAt,
-				receivedAt, event.Signature, rawCBOR, ViaOrigin, hash)
+				createdUTC.Unix(), int64(createdUTC.Nanosecond()), createdSub,
+				expiresSec, expiresNsec,
+				receivedSec, receivedNsec,
+				signature, rawCBOR, ViaOrigin, hash)
 			if err != nil {
 				return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
 					position, frame.Seq, err)
