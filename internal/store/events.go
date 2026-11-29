@@ -48,24 +48,39 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 		return EventPage{}, ErrInvalidCursor
 	}
 
-	filter := "labeler_did = ?"
-	arguments := []any{query.LabelerDID}
+	var filter string
+	var arguments []any
 	if query.Subject != "" {
-		filter = "subject_uri = ?"
+		filter = "e.subject_uri = ?"
 		arguments = []any{query.Subject}
 		if strings.HasPrefix(query.Subject, "did:") {
-			filter = "subject_uri IN (?, ?)"
+			filter = "e.subject_uri IN (?, ?)"
 			arguments = append(arguments, "at://"+query.Subject+"/app.bsky.actor.profile/self")
 		}
+	} else {
+		labelerID, found, err := s.lookupLabelerID(ctx, query.LabelerDID)
+		if err != nil {
+			return EventPage{}, err
+		}
+		if !found {
+			if query.BeforeID > 0 {
+				return EventPage{}, ErrInvalidCursor
+			}
+			return EventPage{Events: []Event{}}, nil
+		}
+		filter = "e.labeler_id = ?"
+		arguments = []any{labelerID}
 	}
 	statement := `
-		SELECT id, sequence, upstream_sequence, batch_position, signature, labeler_did, subject_uri,
-			subject_cid, value, negated, created_at, expires_at, received_at, raw_cbor
-		FROM label_events WHERE ` + filter
+		SELECT e.id, e.sequence, e.upstream_sequence, e.batch_position, e.signature, l.did, e.subject_uri,
+			e.subject_cid, e.value, e.negated, e.created_at, e.expires_at, e.received_at, e.raw_cbor
+		FROM label_events e
+		JOIN labeler_ids l ON l.id = e.labeler_id
+		WHERE ` + filter
 	if query.BeforeID > 0 {
 		var createdKey string
 		err := s.db.QueryRowContext(ctx, `
-			SELECT created_key FROM label_events WHERE `+filter+` AND id = ?`,
+			SELECT e.created_key FROM label_events e WHERE `+filter+` AND e.id = ?`,
 			append(append([]any{}, arguments...), query.BeforeID)...).Scan(&createdKey)
 		if errors.Is(err, sql.ErrNoRows) {
 			return EventPage{}, ErrInvalidCursor
@@ -73,10 +88,10 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 		if err != nil {
 			return EventPage{}, err
 		}
-		statement += " AND (created_key, id) < (?, ?)"
+		statement += " AND (e.created_key, e.id) < (?, ?)"
 		arguments = append(arguments, createdKey, query.BeforeID)
 	}
-	statement += " ORDER BY created_key DESC, id DESC LIMIT ?"
+	statement += " ORDER BY e.created_key DESC, e.id DESC LIMIT ?"
 	arguments = append(arguments, query.Limit+1)
 
 	rows, err := s.db.QueryContext(ctx, statement, arguments...)

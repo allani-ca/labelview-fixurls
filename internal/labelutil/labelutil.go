@@ -44,16 +44,20 @@ func ParseTimestamp(value string) (time.Time, string, error) {
 
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
 
-// CreationKey builds the fixed-width sortable key for a parsed timestamp:
-// UTC seconds in RFC 3339 order followed by the original fractional digits
-// right-padded to a constant width, so plain text comparison matches
-// chronological order even beyond nanoseconds.
+// CreationKey builds a compact sortable key for a parsed timestamp:
+// UTC seconds in RFC 3339 order followed by the trimmed fractional digits
+// (no trailing zeros, no trailing 'Z'), so plain text comparison matches
+// chronological order even beyond nanoseconds without 30-digit padding.
 func CreationKey(instant time.Time, fraction string) string {
 	if len(fraction) > store.CreationKeyFractionDigits {
 		fraction = fraction[:store.CreationKeyFractionDigits]
 	}
-	return instant.UTC().Format(store.CreationKeyFormat) + "." + fraction +
-		strings.Repeat("0", store.CreationKeyFractionDigits-len(fraction))
+	fraction = strings.TrimRight(fraction, "0")
+	base := instant.UTC().Format(store.CreationKeyFormat)
+	if fraction == "" {
+		return base
+	}
+	return base + "." + fraction
 }
 
 // Convert turns one decoded label into a store event attributed to originDID,

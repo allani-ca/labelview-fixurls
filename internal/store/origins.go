@@ -112,25 +112,40 @@ func (s *Store) ApplyOriginFrame(ctx context.Context, frame OriginFrame) (applie
 		return 0, 0, nil
 	}
 
+	pendingLabelers := make(map[string]int64)
 	for position, event := range frame.Events {
 		var expiresAt string
 		if event.ExpiresAt != nil {
 			expiresAt = encodeTime(*event.ExpiresAt)
 		}
+		createdAt := encodeTime(event.CreatedAt)
 		createdKey := event.CreatedKey
 		if createdKey == "" {
 			createdKey = creationKeyFromTime(event.CreatedAt)
+		} else {
+			createdKey = NormalizeCreationKey(createdKey)
 		}
+		labelerID, err := s.ensureLabelerID(ctx, tx, event.LabelerDID, pendingLabelers)
+		if err != nil {
+			return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
+				position, frame.Seq, err)
+		}
+		var rawCBOR []byte
+		if s.storeRawCBOR {
+			rawCBOR = event.RawCBOR
+		}
+		hash := canonicalHash(event.LabelerDID, event.SubjectURI, event.SubjectCID,
+			event.Value, event.Negated, createdAt, expiresAt)
 		insert, err := tx.ExecContext(ctx, `
-			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_did,
+			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_id,
 				subject_uri, subject_cid, value, negated, created_at, created_key, expires_at,
-				received_at, signature, raw_cbor, via)
-			VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				received_at, signature, raw_cbor, via, canonical_hash)
+			VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT DO NOTHING`,
-			event.UpstreamSequence, position, event.LabelerDID,
+			event.UpstreamSequence, position, labelerID,
 			event.SubjectURI, event.SubjectCID, event.Value, event.Negated,
-			encodeTime(event.CreatedAt), createdKey, expiresAt,
-			encodeTime(frame.ReceivedAt), event.Signature, event.RawCBOR, ViaOrigin)
+			createdAt, createdKey, expiresAt,
+			encodeTime(frame.ReceivedAt), event.Signature, rawCBOR, ViaOrigin, hash)
 		if err != nil {
 			return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
 				position, frame.Seq, err)
@@ -163,6 +178,7 @@ func (s *Store) ApplyOriginFrame(ctx context.Context, frame OriginFrame) (applie
 	if err := tx.Commit(); err != nil {
 		return 0, 0, err
 	}
+	s.cacheLabelerIDs(pendingLabelers)
 	return applied, duplicated, nil
 }
 

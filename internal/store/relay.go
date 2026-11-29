@@ -35,6 +35,7 @@ func (s *Store) ApplyFrame(ctx context.Context, frame Frame) error {
 	if err := upsertLabelers(ctx, tx, frame.Labelers, false); err != nil {
 		return err
 	}
+	pendingLabelers := make(map[string]int64)
 	for _, event := range frame.Events {
 		receivedAt := event.ReceivedAt
 		if receivedAt.IsZero() {
@@ -44,23 +45,37 @@ func (s *Store) ApplyFrame(ctx context.Context, frame Frame) error {
 		if event.ExpiresAt != nil {
 			expiresAt = encodeTime(*event.ExpiresAt)
 		}
+		createdAt := encodeTime(event.CreatedAt)
 		createdKey := event.CreatedKey
 		if createdKey == "" {
 			createdKey = creationKeyFromTime(event.CreatedAt)
+		} else {
+			createdKey = NormalizeCreationKey(createdKey)
 		}
+		labelerID, err := s.ensureLabelerID(ctx, tx, event.LabelerDID, pendingLabelers)
+		if err != nil {
+			return fmt.Errorf("insert label at position %d in relay frame %d: %w",
+				event.BatchPosition, frame.Sequence, err)
+		}
+		var rawCBOR []byte
+		if s.storeRawCBOR {
+			rawCBOR = event.RawCBOR
+		}
+		hash := canonicalHash(event.LabelerDID, event.SubjectURI, event.SubjectCID,
+			event.Value, event.Negated, createdAt, expiresAt)
 		// The label's canonical identity may already have been backfilled
 		// from the labeler's own stream; keep the first copy and let the
 		// cursor claim proceed either way.
-		_, err := tx.ExecContext(ctx, `
-			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_did,
+		_, err = tx.ExecContext(ctx, `
+			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_id,
 				subject_uri, subject_cid, value, negated, created_at, created_key, expires_at,
-				received_at, signature, raw_cbor, via)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				received_at, signature, raw_cbor, via, canonical_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT DO NOTHING`,
-			frame.Sequence, event.UpstreamSequence, event.BatchPosition, event.LabelerDID,
+			frame.Sequence, event.UpstreamSequence, event.BatchPosition, labelerID,
 			event.SubjectURI, event.SubjectCID, event.Value, event.Negated,
-			encodeTime(event.CreatedAt), createdKey, expiresAt,
-			encodeTime(receivedAt), event.Signature, event.RawCBOR, ViaRelay)
+			createdAt, createdKey, expiresAt,
+			encodeTime(receivedAt), event.Signature, rawCBOR, ViaRelay, hash)
 		if err != nil {
 			return fmt.Errorf("insert label at position %d in relay frame %d: %w",
 				event.BatchPosition, frame.Sequence, err)
@@ -84,7 +99,11 @@ func (s *Store) ApplyFrame(ctx context.Context, frame Frame) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.cacheLabelerIDs(pendingLabelers)
+	return nil
 }
 
 // discoverOriginFromService records the declaring DID as a labeler so

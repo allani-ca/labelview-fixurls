@@ -59,9 +59,17 @@ func main() {
 		envString("LABELVIEW_SLINGSHOT_URL", ""),
 		"Slingshot base URL for DID service resolution via com.bad-example.identity.resolveService")
 	flag.StringVar(&config.PostResolverURL, "post-resolver", envString("LABELVIEW_POST_RESOLVER", postindex.DefaultURL), "Slingshot origin for labeled post metadata")
+	flag.IntVar(&config.PostWorkers, "post-workers", envInt("LABELVIEW_POST_WORKERS", postindex.DefaultWorkers),
+		"concurrent labeled post metadata lookups")
+	flag.IntVar(&config.SQLiteCacheMB, "sqlite-cache-mb", envInt("LABELVIEW_SQLITE_CACHE_MB", store.DefaultCacheSizeMB),
+		"SQLite page cache size in MiB")
+	var storeRawCBOR bool
+	flag.BoolVar(&storeRawCBOR, "store-raw-cbor", envBool("LABELVIEW_STORE_RAW_CBOR", true),
+		"store verbatim label CBOR bytes in label_events.raw_cbor")
 	reindexPosts := flag.Bool("reindex-posts", false, "requeue all indexed post metadata in the selected database and exit")
 	reindexAuthor := flag.String("reindex-author", "", "requeue post metadata for this author DID and exit")
 	flag.Parse()
+	config.OmitRawCBOR = !storeRawCBOR
 	if *reindexAuthor != "" {
 		if _, err := syntax.ParseDID(*reindexAuthor); err != nil {
 			slog.Error("invalid reindex author DID", "error", err)

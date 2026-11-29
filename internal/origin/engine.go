@@ -410,6 +410,14 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 
 	cursor := origin.Cursor
 	unknownSeen := make(map[string]bool)
+	var rejectedThisVisit int64
+	var lastRejectReason string
+	defer func() {
+		if rejectedThisVisit > 1 {
+			engine.logger.WarnContext(ctx, "skipped additional malformed origin messages during visit",
+				"did", origin.DID, "count", rejectedThisVisit-1, "last_reason", lastRejectReason)
+		}
+	}()
 	visitCtx, cancelVisit := context.WithTimeout(ctx, engine.config.VisitTimeout)
 	defer cancelVisit()
 	receivedAny := false
@@ -491,8 +499,12 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 				return fail(fmt.Errorf("reject origin message %d: %v", message.Seq, err)), nil
 			}
 			cursor = message.Seq
-			engine.logger.WarnContext(ctx, "skipped malformed origin message",
-				"did", origin.DID, "seq", message.Seq, "reason", reason)
+			rejectedThisVisit++
+			lastRejectReason = reason
+			if rejectedThisVisit == 1 {
+				engine.logger.WarnContext(ctx, "skipped malformed origin message",
+					"did", origin.DID, "seq", message.Seq, "reason", reason)
+			}
 			continue
 		}
 		applied, duplicated, err := engine.store.ApplyOriginFrame(ctx, store.OriginFrame{

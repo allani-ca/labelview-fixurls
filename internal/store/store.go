@@ -2,16 +2,20 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"embed"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/pressly/goose/v3"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 //go:embed migrations/*.sql
@@ -24,10 +28,25 @@ var (
 )
 
 // defaultLabelerLimit is the page size used when a labeler query omits one.
-const defaultLabelerLimit = 100
+const (
+	defaultLabelerLimit = 100
+	// DefaultCacheSizeMB is the default SQLite page cache size in MiB.
+	DefaultCacheSizeMB = 64
+)
+
+// Options configures SQLite tuning and optional storage fidelity.
+type Options struct {
+	// CacheSizeMB sets PRAGMA cache_size in MiB. Zero uses DefaultCacheSizeMB.
+	CacheSizeMB int
+	// StoreRawCBOR persists verbatim label CBOR in label_events.raw_cbor.
+	StoreRawCBOR bool
+}
 
 type Store struct {
-	db *sql.DB
+	db           *sql.DB
+	storeRawCBOR bool
+	labelerMu    sync.RWMutex
+	labelerIDs   map[string]int64
 }
 
 type Labeler struct {
@@ -240,7 +259,85 @@ type EventPage struct {
 	NextBeforeID int64
 }
 
+var registerSQLiteFuncsOnce sync.Once
+
+func registerSQLiteFuncs() {
+	registerSQLiteFuncsOnce.Do(func() {
+		_ = sqlite.RegisterDeterministicScalarFunction(
+			"labelview_canonical_hash", 7,
+			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
+				var negated bool
+				switch v := args[4].(type) {
+				case int64:
+					negated = v != 0
+				case bool:
+					negated = v
+				}
+				return canonicalHash(
+					valueAsString(args[0]),
+					valueAsString(args[1]),
+					valueAsString(args[2]),
+					valueAsString(args[3]),
+					negated,
+					valueAsString(args[5]),
+					valueAsString(args[6]),
+				), nil
+			},
+		)
+	})
+}
+
+func valueAsString(v driver.Value) string {
+	switch s := v.(type) {
+	case string:
+		return s
+	case []byte:
+		return string(s)
+	default:
+		return ""
+	}
+}
+
+// canonicalHash computes the 16-byte canonical deduplication key for a label.
+func canonicalHash(labelerDID, subjectURI, subjectCID, value string, negated bool, createdAt, expiresAt string) []byte {
+	hasher := sha256.New()
+	writePart := func(s string) {
+		var length [4]byte
+		binary.BigEndian.PutUint32(length[:], uint32(len(s)))
+		hasher.Write(length[:])
+		hasher.Write([]byte(s))
+	}
+	writePart(labelerDID)
+	writePart(subjectURI)
+	writePart(subjectCID)
+	writePart(value)
+	if negated {
+		hasher.Write([]byte{1})
+	} else {
+		hasher.Write([]byte{0})
+	}
+	writePart(createdAt)
+	writePart(expiresAt)
+	sum := hasher.Sum(nil)
+	return sum[:16]
+}
+
 func Open(ctx context.Context, path string) (*Store, error) {
+	return OpenWithOptions(ctx, path, Options{
+		CacheSizeMB:  DefaultCacheSizeMB,
+		StoreRawCBOR: true,
+	})
+}
+
+func OpenWithOptions(ctx context.Context, path string, opts Options) (*Store, error) {
+	if opts.CacheSizeMB < 0 {
+		return nil, errors.New("SQLite cache size must be nonnegative")
+	}
+	if opts.CacheSizeMB == 0 {
+		opts.CacheSizeMB = DefaultCacheSizeMB
+	}
+	registerSQLiteFuncs()
+
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open SQLite database: %w", err)
@@ -248,19 +345,30 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 	// Keep transactions serialized and keep in-memory databases on one connection.
 	db.SetMaxOpenConns(1)
-	if err := migrate(ctx, db); err != nil {
+	if err := migrate(ctx, db, opts.CacheSizeMB); err != nil {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	return &Store{
+		db:           db,
+		storeRawCBOR: opts.StoreRawCBOR,
+		labelerIDs:   make(map[string]int64),
+	}, nil
 }
 
-func migrate(ctx context.Context, db *sql.DB) error {
+func migrate(ctx context.Context, db *sql.DB, cacheSizeMB int) error {
 	migrations, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {
 		return err
 	}
-	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY"); err != nil {
+	pragmas := fmt.Sprintf(
+		"PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; "+
+			"PRAGMA temp_store = MEMORY; PRAGMA cache_size = -%d; "+
+			"PRAGMA journal_size_limit = 67108864; PRAGMA wal_autocheckpoint = 4000; "+
+			"PRAGMA mmap_size = 268435456",
+		cacheSizeMB*1024,
+	)
+	if _, err := db.ExecContext(ctx, pragmas); err != nil {
 		return fmt.Errorf("configure SQLite database: %w", err)
 	}
 	provider, err := goose.NewProvider(goose.DialectSQLite3, db, migrations)
@@ -271,6 +379,57 @@ func migrate(ctx context.Context, db *sql.DB) error {
 		return fmt.Errorf("migrate SQLite database: %w", err)
 	}
 	return nil
+}
+
+func (s *Store) ensureLabelerID(ctx context.Context, tx *sql.Tx, did string, pending map[string]int64) (int64, error) {
+	if id, ok := pending[did]; ok {
+		return id, nil
+	}
+	s.labelerMu.RLock()
+	id, ok := s.labelerIDs[did]
+	s.labelerMu.RUnlock()
+	if ok {
+		return id, nil
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO labeler_ids (did) VALUES (?) ON CONFLICT (did) DO NOTHING`, did); err != nil {
+		return 0, fmt.Errorf("intern labeler DID %q: %w", did, err)
+	}
+	if err := tx.QueryRowContext(ctx, `SELECT id FROM labeler_ids WHERE did = ?`, did).Scan(&id); err != nil {
+		return 0, fmt.Errorf("lookup labeler ID %q: %w", did, err)
+	}
+	pending[did] = id
+	return id, nil
+}
+
+func (s *Store) cacheLabelerIDs(pending map[string]int64) {
+	if len(pending) == 0 {
+		return
+	}
+	s.labelerMu.Lock()
+	for did, id := range pending {
+		s.labelerIDs[did] = id
+	}
+	s.labelerMu.Unlock()
+}
+
+func (s *Store) lookupLabelerID(ctx context.Context, did string) (int64, bool, error) {
+	s.labelerMu.RLock()
+	id, ok := s.labelerIDs[did]
+	s.labelerMu.RUnlock()
+	if ok {
+		return id, true, nil
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM labeler_ids WHERE did = ?`, did).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	s.labelerMu.Lock()
+	s.labelerIDs[did] = id
+	s.labelerMu.Unlock()
+	return id, true, nil
 }
 
 func (s *Store) Close() error {
@@ -315,12 +474,23 @@ const (
 	nanoCreationKeyFormat = CreationKeyFormat + ".000000000"
 )
 
-// creationKeyFromTime derives a nanosecond-precision creation key. Callers
-// that still hold the original timestamp text should build the key from its
-// fraction digits instead.
+// creationKeyFromTime derives a compact nanosecond-precision creation key
+// without trailing fractional zeros. Callers that still hold the original
+// timestamp text should build the key from its fraction digits instead.
 func creationKeyFromTime(value time.Time) string {
-	return value.UTC().Format(nanoCreationKeyFormat) +
-		strings.Repeat("0", CreationKeyFractionDigits-9)
+	return NormalizeCreationKey(value.UTC().Format(nanoCreationKeyFormat))
+}
+
+// NormalizeCreationKey strips trailing 'Z', trailing fractional zeros, and any
+// trailing '.' so keys stay compact while preserving exact lexicographic
+// chronological order (including fractional precision beyond nanoseconds).
+func NormalizeCreationKey(key string) string {
+	key = strings.TrimSuffix(key, "Z")
+	if strings.ContainsRune(key, '.') {
+		key = strings.TrimRight(key, "0")
+		key = strings.TrimSuffix(key, ".")
+	}
+	return key
 }
 
 func encodeTime(value time.Time) string {

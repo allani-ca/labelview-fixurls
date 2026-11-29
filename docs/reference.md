@@ -19,8 +19,12 @@ CLI flags take precedence over environment variables. Empty environment variable
 | `-backfill-collections` | `LABELVIEW_BACKFILL_COLLECTIONS` | `app.bsky.labeler.service`                              | Comma-separated declaration collection NSIDs that mark `#service` `create` and `update` frames as backfill origins.                                                              |
 | `-did-resolver`         | `LABELVIEW_DID_RESOLVER`         | `https://plc.directory`                                 | Base URL for `did:plc` DID document resolution via `GET /{did}` when `-slingshot-url` is unset. Must be HTTP or HTTPS with no credentials, query, or fragment.                   |
 | `-slingshot-url`        | `LABELVIEW_SLINGSHOT_URL`        | _(unset)_                                               | Optional Slingshot base URL for `did:plc` and `did:web` resolution via `com.bad-example.identity.resolveService`. Must be HTTP or HTTPS with no credentials, query, or fragment. |
+| `-post-resolver`        | `LABELVIEW_POST_RESOLVER`        | `https://slingshot.aly.town`                            | Slingshot origin serving `blue.microcosm.repo.getRecordByUri` for labeled post metadata lookups.                                                                                 |
+| `-post-workers`         | `LABELVIEW_POST_WORKERS`         | `8`                                                     | Maximum concurrent labeled post metadata lookups.                                                                                                                                |
+| `-sqlite-cache-mb`      | `LABELVIEW_SQLITE_CACHE_MB`      | `64`                                                    | SQLite page cache size (`PRAGMA cache_size`) in MiB.                                                                                                                             |
+| `-store-raw-cbor`       | `LABELVIEW_STORE_RAW_CBOR`       | `true`                                                  | Persist verbatim label CBOR in `label_events.raw_cbor`. Set `false` to save disk space when raw CBOR archival is not needed.                                                     |
 
-The post metadata worker uses `-post-resolver` (`LABELVIEW_POST_RESOLVER`, default `https://slingshot.aly.town`). The configured origin must serve `blue.microcosm.repo.getRecordByUri`. The `-reindex-posts` command queues every stored post URI for lookup and exits with the count. Use `-reindex-author <DID>` to queue only that repository.
+The `-reindex-posts` command queues every stored post URI for lookup and exits with the count. Use `-reindex-author <DID>` to queue only that repository.
 
 ## HTTP and XRPC API
 

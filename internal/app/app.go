@@ -75,6 +75,14 @@ type Config struct {
 	// SlingshotURL resolves did:plc and did:web labeler endpoints via a
 	// Slingshot instance's com.bad-example.identity.resolveService endpoint.
 	SlingshotURL string
+	// PostWorkers bounds concurrent labeled-post metadata lookups.
+	PostWorkers int
+	// SQLiteCacheMB sets the SQLite page cache size in MiB. Zero uses
+	// store.DefaultCacheSizeMB.
+	SQLiteCacheMB int
+	// OmitRawCBOR skips persisting verbatim label CBOR in label_events.raw_cbor
+	// to reduce database size when raw CBOR archival is not needed.
+	OmitRawCBOR bool
 	// Logger defaults to slog.Default().
 	Logger *slog.Logger
 }
@@ -100,14 +108,17 @@ func Run(ctx context.Context, config Config) error {
 		addr = DefaultAddr
 	}
 
-	db, err := store.Open(ctx, databasePath)
+	db, err := store.OpenWithOptions(ctx, databasePath, store.Options{
+		CacheSizeMB:  config.SQLiteCacheMB,
+		StoreRawCBOR: !config.OmitRawCBOR,
+	})
 	if err != nil {
 		return err
 	}
 
 	var postIndex *postindex.Index
 	if config.PostResolverURL != "" {
-		postIndex, err = postindex.New(config.PostResolverURL, db, logger)
+		postIndex, err = postindex.NewWithWorkers(config.PostResolverURL, config.PostWorkers, db, logger)
 		if err != nil {
 			db.Close()
 			return err

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,13 @@ type PostPosition struct {
 	ID        int64  `json:"id"`
 }
 
+// PostLookupResult is one post metadata lookup outcome for batch persistence.
+type PostLookupResult struct {
+	URI  string
+	Post *IndexedPost
+	Next time.Time
+}
+
 func (s *Store) ListLabeledPosts(ctx context.Context, author string, before PostPosition, limit int) ([]IndexedPost, *PostPosition, error) {
 	if limit < 1 || limit > 200 {
 		return nil, nil, ErrInvalidLimit
@@ -30,7 +38,7 @@ func (s *Store) ListLabeledPosts(ctx context.Context, author string, before Post
 	args := []any{author}
 	if before.ID > 0 {
 		statement += " AND (created_at, id) < (?, ?)"
-		args = append(args, before.CreatedAt, before.ID)
+		args = append(args, NormalizeCreationKey(before.CreatedAt), before.ID)
 	}
 	rows, err := s.db.QueryContext(ctx, statement+" ORDER BY created_at DESC, id DESC LIMIT ?", append(args, limit+1)...)
 	if err != nil {
@@ -46,6 +54,9 @@ func (s *Store) ListLabeledPosts(ctx context.Context, author string, before Post
 		var p IndexedPost
 		if err := rows.Scan(&p.ID, &p.URI, &p.CID, &p.CreatedAt); err != nil {
 			return nil, nil, err
+		}
+		if p.CreatedAt != "" && !strings.HasSuffix(p.CreatedAt, "Z") {
+			p.CreatedAt += "Z"
 		}
 		posts = append(posts, p)
 	}
@@ -72,12 +83,33 @@ func (s *Store) DuePosts(ctx context.Context, now time.Time, limit int) ([]strin
 // SavePostLookup updates metadata on a definitive response. A transient lookup
 // failure only reschedules the post, preserving its last known timestamp.
 func (s *Store) SavePostLookup(ctx context.Context, uri string, post *IndexedPost, next time.Time) error {
-	if post == nil {
-		_, err := s.db.ExecContext(ctx, "UPDATE labeled_posts SET next_lookup=? WHERE uri=?", next.Unix(), uri)
+	return s.SavePostLookups(ctx, []PostLookupResult{{URI: uri, Post: post, Next: next}})
+}
+
+// SavePostLookups persists a batch of post metadata lookup outcomes in one
+// SQLite transaction.
+func (s *Store) SavePostLookups(ctx context.Context, results []PostLookupResult) error {
+	if len(results) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "UPDATE labeled_posts SET cid=?, created_at=?, next_lookup=? WHERE uri=?", post.CID, post.CreatedAt, next.Unix(), uri)
-	return err
+	defer tx.Rollback()
+	for _, r := range results {
+		if r.Post == nil {
+			if _, err := tx.ExecContext(ctx, "UPDATE labeled_posts SET next_lookup=? WHERE uri=?", r.Next.Unix(), r.URI); err != nil {
+				return err
+			}
+			continue
+		}
+		createdAt := NormalizeCreationKey(r.Post.CreatedAt)
+		if _, err := tx.ExecContext(ctx, "UPDATE labeled_posts SET cid=?, created_at=?, next_lookup=? WHERE uri=?", r.Post.CID, createdAt, r.Next.Unix(), r.URI); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) RequeuePosts(ctx context.Context, author string) (int64, error) {

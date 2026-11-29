@@ -798,6 +798,45 @@ func TestOpenConfiguresSQLitePragmas(t *testing.T) {
 	}
 }
 
+func TestCompactStorageAndOmitRawCBOR(t *testing.T) {
+	ctx := context.Background()
+	db, err := OpenWithOptions(ctx, ":memory:", Options{
+		CacheSizeMB:  16,
+		StoreRawCBOR: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	now := time.Date(2026, 5, 1, 12, 0, 0, 250000000, time.UTC)
+	if err := db.ApplyFrame(ctx, Frame{
+		Sequence:   1,
+		ReceivedAt: now,
+		Events: []Event{{
+			UpstreamSequence: 10,
+			BatchPosition:    0,
+			LabelerDID:       "did:plc:compact",
+			SubjectURI:       "did:plc:target",
+			Value:            "spam",
+			CreatedAt:        now,
+			RawCBOR:          []byte{0xa1, 0x61, 'a', 0x01},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := db.ListEvents(ctx, EventQuery{LabelerDID: "did:plc:compact", Limit: 10})
+	if err != nil || len(page.Events) != 1 {
+		t.Fatalf("events = %+v, err = %v", page, err)
+	}
+	if page.Events[0].RawCBOR != nil {
+		t.Fatalf("expected nil RawCBOR when StoreRawCBOR is false, got %x", page.Events[0].RawCBOR)
+	}
+	if page.Events[0].LabelerDID != "did:plc:compact" {
+		t.Fatalf("labeler DID = %q", page.Events[0].LabelerDID)
+	}
+}
+
 func openTestStore(t *testing.T, path string) *Store {
 	t.Helper()
 	db, err := Open(context.Background(), path)

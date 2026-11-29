@@ -114,12 +114,12 @@ func TestIndexedHistoryAndPostReplay(t *testing.T) {
 	}
 	params := url.Values{"author": {author}, "limit": {"1"}}
 	first := query("getLabeledPosts", params, 200)
-	if len(first.Posts) != 1 || first.Posts[0].URI != prefix+"new" || first.Cursor == "" {
+	if len(first.Posts) != 1 || first.Posts[0].URI != prefix+"new" || first.Posts[0].CreatedAt != "2026-01-01T00:00:00Z" || first.Cursor == "" {
 		t.Fatalf("first page: %+v", first)
 	}
 	params.Set("cursor", first.Cursor)
 	last := query("getLabeledPosts", params, 200)
-	if len(last.Posts) != 1 || last.Posts[0].URI != prefix+"old" || last.Cursor != "" {
+	if len(last.Posts) != 1 || last.Posts[0].URI != prefix+"old" || last.Posts[0].CreatedAt != "2024-01-01T00:00:00Z" || last.Cursor != "" {
 		t.Fatalf("last page: %+v", last)
 	}
 	params.Set("author", labeler)
@@ -147,5 +147,68 @@ func TestIndexedHistoryAndPostReplay(t *testing.T) {
 	state, err := db.State(ctx)
 	if err != nil || state.Cursor != 5 {
 		t.Fatalf("relay cursor: %+v %v", state, err)
+	}
+}
+
+func TestPermanentMissErrorsAndCleanTimestamps(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	const author = "did:plc:subject"
+	const missingRepo = "at://did:plc:gone/app.bsky.feed.post/abc"
+	const takendownRepo = "at://did:plc:banned/app.bsky.feed.post/def"
+	const validPost = "at://" + author + "/app.bsky.feed.post/ok"
+	const cid = "bafyreicdwixhubhirckrrt7mqcoiq4u47b7quxlm24r547qcth4bc2ubq4"
+
+	now := time.Now().UTC()
+	for j, uri := range []string{missingRepo, takendownRepo, validPost} {
+		if err := db.ApplyFrame(ctx, store.Frame{
+			Sequence: int64(j + 1), ReceivedAt: now,
+			Events: []store.Event{{LabelerDID: "did:plc:issuer", SubjectURI: uri, Value: "test", CreatedAt: now}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resolver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("at_uri") {
+		case missingRepo:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"InvalidRequest","message":"Upstream bad request: Could not find repo: did:plc:gone"}`))
+		case takendownRepo:
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"InvalidRequest","message":"Upstream bad request: Repo has been takendown: did:plc:banned"}`))
+		case validPost:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"uri": validPost, "cid": cid,
+				"value": map[string]any{"$type": "app.bsky.feed.post", "createdAt": "2026-11-12T15:42:58.293Z"},
+			})
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer resolver.Close()
+
+	index, err := NewWithWorkers(resolver.URL, 4, db, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, uri := range []string{missingRepo, takendownRepo, validPost} {
+		if err := index.visit(ctx, uri); err != nil {
+			t.Fatalf("visit(%s) returned transient error: %v", uri, err)
+		}
+	}
+	// None of the permanent misses should be due again in 10 minutes.
+	due, err := db.DuePosts(ctx, time.Now().Add(time.Hour), 10)
+	if err != nil || len(due) != 0 {
+		t.Fatalf("expected 24h cooldown for permanent misses, got due=%v err=%v", due, err)
+	}
+	posts, _, err := db.ListLabeledPosts(ctx, author, store.PostPosition{}, 10)
+	if err != nil || len(posts) != 1 || posts[0].CreatedAt != "2026-11-12T15:42:58.293Z" {
+		t.Fatalf("posts = %+v, err = %v", posts, err)
 	}
 }
