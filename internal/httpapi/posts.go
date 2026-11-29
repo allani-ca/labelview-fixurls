@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"labelview/internal/store"
 )
 
@@ -45,8 +46,12 @@ func (api api) getLabeledPosts(w http.ResponseWriter, r *http.Request) {
 	scope := cursorScope(GetLabeledPostsNSID, author)
 	var before postCursor
 	if cursors, ok := values["cursor"]; ok {
+		if len(cursors) != 1 {
+			writeXRPCFailure(w, invalidRequest("cursor must appear once"))
+			return
+		}
 		raw, err := base64.RawURLEncoding.Strict().DecodeString(cursors[0])
-		if len(cursors) != 1 || err != nil || json.Unmarshal(raw, &before) != nil || before.Scope != scope || before.ID <= 0 {
+		if err != nil || json.Unmarshal(raw, &before) != nil || before.Scope != scope || before.ID <= 0 {
 			writeXRPCFailure(w, invalidCursor("invalid labeled posts cursor"))
 			return
 		}

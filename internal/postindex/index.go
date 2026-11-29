@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/bluesky-social/indigo/atproto/syntax"
+
 	"labelview/internal/labelutil"
 	"labelview/internal/store"
 )
@@ -26,11 +27,12 @@ const (
 )
 
 type Index struct {
-	endpoint string
-	workers  int
-	db       *store.Store
-	http     *http.Client
-	logger   *slog.Logger
+	endpoint   string
+	workers    int
+	db         *store.Store
+	http       *http.Client
+	logger     *slog.Logger
+	errorDelay time.Duration
 }
 
 func New(origin string, db *store.Store, logger *slog.Logger) (*Index, error) {
@@ -56,11 +58,12 @@ func NewWithWorkers(origin string, workers int, db *store.Store, logger *slog.Lo
 		IdleConnTimeout:     90 * time.Second,
 	}
 	return &Index{
-		endpoint: u.String(),
-		workers:  workers,
-		db:       db,
-		http:     &http.Client{Timeout: 15 * time.Second, Transport: transport},
-		logger:   logger,
+		endpoint:   u.String(),
+		workers:    workers,
+		db:         db,
+		http:       &http.Client{Timeout: 15 * time.Second, Transport: transport},
+		logger:     logger,
+		errorDelay: 5 * time.Second,
 	}, nil
 }
 
@@ -118,7 +121,7 @@ func (i *Index) Run(ctx context.Context) {
 		}
 		if err != nil && ctx.Err() == nil {
 			i.logger.WarnContext(ctx, "post metadata lookup delayed", "error", err)
-			delay = 5 * time.Second
+			delay = i.errorDelay
 		}
 		if delay == 0 {
 			continue

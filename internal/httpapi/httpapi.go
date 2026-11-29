@@ -8,14 +8,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"github.com/bluesky-social/indigo/atproto/syntax"
-	lexutil "github.com/bluesky-social/indigo/lex/util"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
+	lexutil "github.com/bluesky-social/indigo/lex/util"
 
 	"labelview/internal/store"
 )
@@ -435,7 +436,7 @@ func decodeEventsCursor(did, cursor string) (int64, error) {
 			}
 		}
 	}
-	return 0, invalidCursor("cursor is not valid for this labeler")
+	return 0, invalidCursor("cursor is not valid for this query")
 }
 
 type labelerResponse struct {

@@ -7,7 +7,6 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"github.com/bluesky-social/indigo/atproto/syntax"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -15,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/bluesky-social/indigo/atproto/syntax"
 
 	"labelview/internal/app"
 	"labelview/internal/origin"

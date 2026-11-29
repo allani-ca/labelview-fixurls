@@ -110,7 +110,11 @@ func upsertLabelers(ctx context.Context, tx *sql.Tx, labelers []Labeler, authori
 		if labeler.DID == "" {
 			return errors.New("labeler DID is required")
 		}
-		declarations, err := json.Marshal(labeler.Declarations)
+		decls := labeler.Declarations
+		if decls == nil {
+			decls = []string{}
+		}
+		declarations, err := json.Marshal(decls)
 		if err != nil {
 			return err
 		}

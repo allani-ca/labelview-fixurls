@@ -140,6 +140,9 @@ func (s *Store) ApplyOriginFrames(ctx context.Context, frames []OriginFrame) (ap
 		lastEventAt = receivedAt
 		lastError = frame.RejectedReason
 		rejected += rejectedCount(frame)
+		if frame.RejectedReason != "" {
+			continue
+		}
 
 		for position, event := range frame.Events {
 			var expiresAt string

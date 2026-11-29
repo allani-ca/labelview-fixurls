@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"syscall"
@@ -14,9 +15,9 @@ import (
 )
 
 // blockedRanges are addresses that outbound origin access must never reach.
-// net.IP's helpers miss CGNAT, benchmarking and documentation blocks, so
+// netip.Addr's helpers miss CGNAT, benchmarking and documentation blocks, so
 // they are listed explicitly.
-var blockedRanges = mustParseCIDR([]string{
+var blockedRanges = mustParsePrefixes([]string{
 	"0.0.0.0/8",       // "this" network
 	"10.0.0.0/8",      // private
 	"100.64.0.0/10",   // CGNAT
@@ -33,6 +34,8 @@ var blockedRanges = mustParseCIDR([]string{
 	"240.0.0.0/4",     // reserved / broadcast
 	"::/128",          // unspecified
 	"::1/128",         // loopback
+	"::/96",           // deprecated IPv4-compatible IPv6
+	"::ffff:0:0:0/96", // IPv4-translated IPv6 (RFC 2765)
 	"64:ff9b::/96",    // NAT64 well-known prefix
 	"64:ff9b:1::/48",  // NAT64 local-use prefix
 	"100::/64",        // discard-only
@@ -45,31 +48,34 @@ var blockedRanges = mustParseCIDR([]string{
 	"ff00::/8",        // multicast
 })
 
-func mustParseCIDR(ranges []string) []*net.IPNet {
-	networks := make([]*net.IPNet, 0, len(ranges))
+func mustParsePrefixes(ranges []string) []netip.Prefix {
+	prefixes := make([]netip.Prefix, 0, len(ranges))
 	for _, cidr := range ranges {
-		_, network, err := net.ParseCIDR(cidr)
+		prefix, err := netip.ParsePrefix(cidr)
 		if err != nil {
 			panic("origin: blocked range " + cidr + " does not parse: " + err.Error())
 		}
-		networks = append(networks, network)
+		prefixes = append(prefixes, prefix)
 	}
-	return networks
+	return prefixes
 }
 
-func isPublicAddress(ip net.IP) bool {
-	if ip == nil {
+func isPublicAddr(addr netip.Addr) bool {
+	if !addr.IsValid() || addr.Zone() != "" {
 		return false
 	}
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	}
-	for _, network := range blockedRanges {
-		if network.Contains(ip) {
+	addr = addr.Unmap()
+	for _, prefix := range blockedRanges {
+		if prefix.Contains(addr) {
 			return false
 		}
 	}
-	return ip.IsGlobalUnicast()
+	return addr.IsGlobalUnicast()
+}
+
+func isPublicAddress(ip net.IP) bool {
+	addr, ok := netip.AddrFromSlice(ip)
+	return ok && isPublicAddr(addr)
 }
 
 // normalizeRegistryEndpoint adds the https scheme to bare hostnames reported
@@ -105,13 +111,19 @@ func validateEndpointURL(allowPrivate bool, endpoint string) error {
 		if port := parsed.Port(); port != "" && port != "80" && port != "443" {
 			return fmt.Errorf("port %s is not a standard web port", port)
 		}
-		if host := strings.ToLower(parsed.Hostname()); host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		rawHost := parsed.Hostname()
+		if host := strings.TrimRight(strings.ToLower(rawHost), "."); host == "" ||
+			host == "localhost" || strings.HasSuffix(host, ".localhost") ||
 			strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") ||
 			strings.HasSuffix(host, ".home.arpa") {
-			return fmt.Errorf("hostname %q is not public", parsed.Hostname())
+			return fmt.Errorf("hostname %q is not public", rawHost)
 		}
-		if ip := net.ParseIP(parsed.Hostname()); ip != nil && !isPublicAddress(ip) {
-			return fmt.Errorf("address %s is not public", parsed.Hostname())
+		if addr, err := netip.ParseAddr(rawHost); err == nil {
+			if !isPublicAddr(addr) {
+				return fmt.Errorf("address %s is not public", rawHost)
+			}
+		} else if ip := net.ParseIP(rawHost); ip != nil && !isPublicAddress(ip) {
+			return fmt.Errorf("address %s is not public", rawHost)
 		}
 	}
 	return nil

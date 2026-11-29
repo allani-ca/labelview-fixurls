@@ -382,6 +382,9 @@ func migrate(ctx context.Context, db *sql.DB, cacheSizeMB int) error {
 }
 
 func (s *Store) ensureLabelerID(ctx context.Context, tx *sql.Tx, did string, pending map[string]int64) (int64, error) {
+	if did == "" {
+		return 0, errors.New("labeler DID is required")
+	}
 	if id, ok := pending[did]; ok {
 		return id, nil
 	}
@@ -460,13 +463,12 @@ func (s *Store) BindRelay(ctx context.Context, identity string) error {
 const timestampFormat = "2006-01-02T15:04:05.000000000Z"
 
 // Creation keys order label events by creation time in plain text comparison:
-// the UTC timestamp through seconds, then the original fractional-second
-// digits padded to a fixed width, so ordering holds even for fractions beyond
-// the nanosecond precision time.Time keeps (Go silently truncates longer
-// fractions when parsing).
+// the UTC timestamp through seconds followed by trimmed fractional-second
+// digits (no trailing zeros or 'Z', up to CreationKeyFractionDigits), so
+// ordering holds even for fractions beyond Go's nanosecond precision.
 const (
-	// CreationKeyFractionDigits is the fixed width of a creation key's
-	// fractional part.
+	// CreationKeyFractionDigits is the maximum number of fractional digits
+	// preserved in a creation key.
 	CreationKeyFractionDigits = 30
 	// CreationKeyFormat formats a creation key's UTC seconds prefix.
 	CreationKeyFormat = "2006-01-02T15:04:05"

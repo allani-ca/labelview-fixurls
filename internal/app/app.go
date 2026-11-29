@@ -37,6 +37,9 @@ const (
 
 // Config controls one labelview run.
 type Config struct {
+	// PostResolverURL is the Slingshot origin used to fetch labeled post
+	// metadata via blue.microcosm.repo.getRecordByUri. Empty disables post
+	// metadata indexing.
 	PostResolverURL string
 	// RelayURL is the community labeler relay base URL. Empty uses
 	// relay.DefaultURL.
@@ -120,7 +123,9 @@ func Run(ctx context.Context, config Config) error {
 	if config.PostResolverURL != "" {
 		postIndex, err = postindex.NewWithWorkers(config.PostResolverURL, config.PostWorkers, db, logger)
 		if err != nil {
-			db.Close()
+			if closeErr := db.Close(); closeErr != nil {
+				logger.WarnContext(ctx, "close database after failed setup", "error", closeErr)
+			}
 			return err
 		}
 	}
