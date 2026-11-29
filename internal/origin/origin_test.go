@@ -1144,6 +1144,99 @@ func TestSchedulePrioritizesActiveOverQuiet(t *testing.T) {
 	}
 }
 
+// TestBatchFlushDoesNotCloseWebSocket verifies that flushing a partial batch
+// after originBatchFlushDelay does not cancel or close the underlying
+// coder/websocket connection while waiting for subsequent frames.
+func TestBatchFlushDoesNotCloseWebSocket(t *testing.T) {
+	prevFlush := originBatchFlushDelay
+	originBatchFlushDelay = 30 * time.Millisecond
+	t.Cleanup(func() { originBatchFlushDelay = prevFlush })
+
+	ctx := context.Background()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	did := "did:plc:slowbatch"
+	srv := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != subscribePath {
+			http.NotFound(writer, request)
+			return
+		}
+		conn, err := websocket.Accept(writer, request, nil)
+		if err != nil {
+			t.Errorf("accept websocket: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+
+		send := func(seq int64, subj string) error {
+			body := map[string]any{
+				"seq": seq,
+				"labels": []map[string]any{{
+					"src": did, "uri": subj, "val": "ok",
+					"cts": "2026-05-01T00:00:00Z",
+				}},
+			}
+			payload := append(mustCBOR(map[string]any{"op": 1, "t": "#labels"}), mustCBOR(body)...)
+			wctx, cancel := context.WithTimeout(request.Context(), time.Second)
+			defer cancel()
+			return conn.Write(wctx, websocket.MessageBinary, payload)
+		}
+
+		if err := send(1, "did:plc:subj-1"); err != nil {
+			return
+		}
+		// Pause longer than originBatchFlushDelay (30ms) so the partial batch
+		// flushes mid-stream, then send a second frame on the same socket.
+		select {
+		case <-request.Context().Done():
+			return
+		case <-time.After(80 * time.Millisecond):
+		}
+		if err := send(2, "did:plc:subj-2"); err != nil {
+			return
+		}
+		<-request.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+
+	if err := db.UpsertOrigins(ctx, []store.Origin{{DID: did, Endpoint: srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+	engine, err := New(Config{
+		Workers:      1,
+		IdleTimeout:  200 * time.Millisecond,
+		VisitTimeout: 2 * time.Second,
+		DIDResolver:  "https://plc.invalid",
+		AllowPrivate: true,
+		Logger:       quietLogger(),
+	}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, ok, err := db.GetOrigin(ctx, did)
+	if err != nil || !ok {
+		t.Fatalf("get origin: %v (ok=%v)", err, ok)
+	}
+	outcome, err := engine.consume(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if outcome.Status != store.OriginQuiet || outcome.LastError != "" {
+		t.Fatalf("outcome = %+v, want quiet with no error", outcome)
+	}
+	after, _, err := db.GetOrigin(ctx, did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Cursor != 2 || after.LabelsApplied != 2 {
+		t.Fatalf("after consume: cursor=%d applied=%d, want 2/2", after.Cursor, after.LabelsApplied)
+	}
+}
+
 func mustCBOR(value any) []byte {
 	encoded, err := cbor.Marshal(value)
 	if err != nil {

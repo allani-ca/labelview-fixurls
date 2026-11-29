@@ -49,8 +49,11 @@ const (
 	revisitInitialIdleTimeout   = 10 * time.Second
 	originBatchMaxFrames        = 2000
 	originBatchMaxEvents        = 5000
-	originBatchFlushDelay       = time.Second
 )
+
+// originBatchFlushDelay bounds how long a partial batch waits before flushing
+// to SQLite; variable so tests can exercise mid-stream flushes quickly.
+var originBatchFlushDelay = time.Second
 
 type Config struct {
 	// Workers bounds concurrent origin visits.
@@ -429,9 +432,38 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 		}
 	}()
 	visitCtx, cancelVisit := context.WithTimeout(ctx, engine.config.VisitTimeout)
-	defer cancelVisit()
 	receivedAny := false
 	advanced := false
+
+	type readResult struct {
+		binary bool
+		data   []byte
+		err    error
+	}
+	// Run connection.Read on visitCtx in a dedicated goroutine so periodic
+	// batch flushes never cancel a Read context (in coder/websocket, any Read
+	// context cancellation or deadline closes the underlying connection).
+	frames := make(chan readResult, 64)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		for {
+			kind, data, err := connection.Read(visitCtx)
+			select {
+			case frames <- readResult{binary: kind == websocketBinary, data: data, err: err}:
+			case <-visitCtx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	defer func() {
+		cancelVisit()
+		connection.CloseNow()
+		<-readerDone
+	}()
 
 	var pending []store.OriginFrame
 	pendingEvents := 0
@@ -456,6 +488,16 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 		return nil
 	}
 
+	finishIdle := func() (store.OriginOutcome, error) {
+		if err := flush(); err != nil {
+			return fail(fmt.Errorf("flush origin batch: %v", err)), nil
+		}
+		if advanced && behindKnownHead(cursor, origin.KnownUpstreamSeq) {
+			outcome.Status = store.OriginActive
+		}
+		return outcome, nil
+	}
+
 	for visitCtx.Err() == nil {
 		now := time.Now()
 		idleLimit := engine.config.IdleTimeout
@@ -464,15 +506,10 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 		}
 		wait := idleLimit - now.Sub(lastActivityAt)
 		if wait <= 0 {
-			if err := flush(); err != nil {
-				return fail(fmt.Errorf("flush origin batch: %v", err)), nil
-			}
-			if advanced && behindKnownHead(cursor, origin.KnownUpstreamSeq) {
-				outcome.Status = store.OriginActive
-			}
-			return outcome, nil
+			return finishIdle()
 		}
-		flushing := false
+		var flushTimer *time.Timer
+		var flushCh <-chan time.Time
 		if len(pending) > 0 {
 			untilFlush := originBatchFlushDelay - now.Sub(firstPendingAt)
 			if untilFlush <= 0 {
@@ -481,15 +518,48 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 				}
 				continue
 			}
-			if untilFlush < wait {
-				wait = untilFlush
-				flushing = true
-			}
+			flushTimer = time.NewTimer(untilFlush)
+			flushCh = flushTimer.C
 		}
-		readContext, cancelRead := context.WithTimeout(visitCtx, wait)
-		kind, data, err := connection.Read(readContext)
-		cancelRead()
-		if err != nil {
+		idleTimer := time.NewTimer(wait)
+		var msg readResult
+		var gotMsg, firedFlush, firedIdle, firedVisit bool
+		select {
+		case msg = <-frames:
+			gotMsg = true
+		case <-flushCh:
+			firedFlush = true
+		case <-idleTimer.C:
+			firedIdle = true
+		case <-visitCtx.Done():
+			firedVisit = true
+		}
+		idleTimer.Stop()
+		if flushTimer != nil {
+			flushTimer.Stop()
+		}
+		if firedFlush {
+			if err := flush(); err != nil {
+				return fail(fmt.Errorf("flush origin batch: %v", err)), nil
+			}
+			continue
+		}
+		if firedIdle {
+			return finishIdle()
+		}
+		if firedVisit {
+			if ctx.Err() != nil {
+				return outcome, nil
+			}
+			if flushErr := flush(); flushErr != nil {
+				return fail(fmt.Errorf("flush origin batch: %v", flushErr)), nil
+			}
+			if receivedAny {
+				outcome.Status = store.OriginActive
+			}
+			return outcome, nil // active stream: yield the worker for fairness
+		}
+		if !gotMsg || msg.err != nil {
 			if ctx.Err() != nil {
 				return outcome, nil
 			}
@@ -502,25 +572,16 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 				}
 				return outcome, nil // active stream: yield the worker for fairness
 			}
-			if errors.Is(err, context.DeadlineExceeded) {
-				if flushing {
-					continue
-				}
-				if advanced && behindKnownHead(cursor, origin.KnownUpstreamSeq) {
-					outcome.Status = store.OriginActive
-				}
-				return outcome, nil // quiet origin (or paused mid-backlog): release the worker
-			}
-			return fail(fmt.Errorf("stream from %s: %v", redactURL(endpointURL), err)), nil
+			return fail(fmt.Errorf("stream from %s: %v", redactURL(endpointURL), msg.err)), nil
 		}
 		lastActivityAt = time.Now()
-		if kind != websocketBinary {
+		if !msg.binary {
 			if flushErr := flush(); flushErr != nil {
 				return fail(fmt.Errorf("flush origin batch: %v", flushErr)), nil
 			}
 			return fail(errors.New("expected binary WebSocket messages")), nil
 		}
-		message, info, unknown, err := decodeOriginFrame(data)
+		message, info, unknown, err := decodeOriginFrame(msg.data)
 		if err != nil {
 			if flushErr := flush(); flushErr != nil {
 				return fail(fmt.Errorf("flush origin batch: %v", flushErr)), nil
