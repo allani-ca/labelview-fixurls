@@ -577,6 +577,7 @@ type originResponse struct {
 	Cursor           int64      `json:"cursor"`
 	LatestSeq        *int64     `json:"latestSeq,omitempty"`
 	EarliestSeq      *int64     `json:"earliestSeq,omitempty"`
+	KnownUpstreamSeq *int64     `json:"knownUpstreamSeq,omitempty"`
 	HistoryBasis     string     `json:"historyBasis"`
 	LabelsApplied    int64      `json:"labelsApplied"`
 	LabelsDuplicated int64      `json:"labelsDuplicated"`
@@ -597,6 +598,7 @@ func publicOrigin(origin store.Origin) originResponse {
 		Cursor:           origin.Cursor,
 		LatestSeq:        origin.LatestSeq,
 		EarliestSeq:      origin.EarliestSeq,
+		KnownUpstreamSeq: origin.KnownUpstreamSeq,
 		HistoryBasis:     historyBasis(origin),
 		LabelsApplied:    origin.LabelsApplied,
 		LabelsDuplicated: origin.LabelsDuplicated,

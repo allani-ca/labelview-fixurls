@@ -424,6 +424,7 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 	visitCtx, cancelVisit := context.WithTimeout(ctx, engine.config.VisitTimeout)
 	defer cancelVisit()
 	receivedAny := false
+	advanced := false
 
 	var pending []store.OriginFrame
 	pendingEvents := 0
@@ -454,6 +455,9 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 		if wait <= 0 {
 			if err := flush(); err != nil {
 				return fail(fmt.Errorf("flush origin batch: %v", err)), nil
+			}
+			if advanced && behindKnownHead(cursor, origin.KnownUpstreamSeq) {
+				outcome.Status = store.OriginActive
 			}
 			return outcome, nil
 		}
@@ -491,7 +495,10 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 				if flushing {
 					continue
 				}
-				return outcome, nil // quiet origin: release the worker
+				if advanced && behindKnownHead(cursor, origin.KnownUpstreamSeq) {
+					outcome.Status = store.OriginActive
+				}
+				return outcome, nil // quiet origin (or paused mid-backlog): release the worker
 			}
 			return fail(fmt.Errorf("stream from %s: %v", redactURL(endpointURL), err)), nil
 		}
@@ -539,6 +546,7 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 			pending = append(pending, frame)
 			pendingEvents += len(frame.Events)
 			cursor = frame.Seq
+			advanced = true
 			if len(pending) >= originBatchMaxFrames || pendingEvents >= originBatchMaxEvents ||
 				time.Since(firstPendingAt) >= originBatchFlushDelay {
 				return flush()
@@ -595,6 +603,12 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 		}
 	}
 	return outcome, nil
+}
+
+// behindKnownHead reports whether the origin's backfill cursor is still behind
+// the latest upstream sequence reported by the relay registry.
+func behindKnownHead(cursor int64, knownUpstreamSeq *int64) bool {
+	return knownUpstreamSeq != nil && *knownUpstreamSeq > 0 && cursor < *knownUpstreamSeq
 }
 
 // endpointFor picks the endpoint for one origin: the labeler's own DID

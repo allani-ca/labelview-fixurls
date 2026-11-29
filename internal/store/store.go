@@ -211,6 +211,7 @@ type Origin struct {
 	Cursor           int64
 	LatestSeq        *int64
 	EarliestSeq      *int64
+	KnownUpstreamSeq *int64
 	LabelsApplied    int64
 	LabelsDuplicated int64
 	RejectedMessages int64

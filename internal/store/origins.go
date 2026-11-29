@@ -278,7 +278,7 @@ func (s *Store) MarkOriginResult(ctx context.Context, did string, outcome Origin
 // GetOrigin returns one backfill origin by DID.
 func (s *Store) GetOrigin(ctx context.Context, did string) (Origin, bool, error) {
 	var origin Origin
-	row := s.readDB.QueryRowContext(ctx, originColumns+" WHERE did = ?", did)
+	row := s.readDB.QueryRowContext(ctx, originColumns+" WHERE o.did = ?", did)
 	if err := scanOrigin(row, &origin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Origin{}, false, nil
@@ -299,10 +299,10 @@ func (s *Store) ListOrigins(ctx context.Context, query OriginQuery) (OriginPage,
 	statement := originColumns
 	arguments := []any{}
 	if query.AfterDID != "" {
-		statement += " WHERE did > ?"
+		statement += " WHERE o.did > ?"
 		arguments = append(arguments, query.AfterDID)
 	}
-	statement += " ORDER BY did LIMIT ?"
+	statement += " ORDER BY o.did LIMIT ?"
 	arguments = append(arguments, query.Limit+1)
 
 	rows, err := s.readDB.QueryContext(ctx, statement, arguments...)
@@ -329,7 +329,7 @@ func (s *Store) ListOrigins(ctx context.Context, query OriginQuery) (OriginPage,
 // ListAllOrigins returns every backfill origin in DID order, for the engine's
 // scheduler. It is not exposed over the public API.
 func (s *Store) ListAllOrigins(ctx context.Context) ([]Origin, error) {
-	rows, err := s.readDB.QueryContext(ctx, originColumns+" ORDER BY did")
+	rows, err := s.readDB.QueryContext(ctx, originColumns+" ORDER BY o.did")
 	if err != nil {
 		return nil, err
 	}
@@ -347,20 +347,22 @@ func (s *Store) ListAllOrigins(ctx context.Context) ([]Origin, error) {
 }
 
 const originColumns = `
-	SELECT did, endpoint, endpoint_source, status, cursor, latest_seq, earliest_seq,
-		labels_applied, labels_duplicated, rejected_messages, last_event_at, last_attempt_at,
-		attempts, last_error, discovered_at, discovery_source FROM origins`
+	SELECT o.did, o.endpoint, o.endpoint_source, o.status, o.cursor, o.latest_seq, o.earliest_seq,
+		o.labels_applied, o.labels_duplicated, o.rejected_messages, o.last_event_at, o.last_attempt_at,
+		o.attempts, o.last_error, o.discovered_at, o.discovery_source, r.last_upstream_seq
+	FROM origins o
+	LEFT JOIN labelers r ON r.did = o.did`
 
 type originScanner interface{ Scan(dest ...any) error }
 
 func scanOrigin(scanner originScanner, origin *Origin) error {
-	var latestSeq, earliestSeq sql.NullInt64
+	var latestSeq, earliestSeq, knownUpstreamSeq sql.NullInt64
 	var lastEventAt, lastAttemptAt, discoveredAt string
 	if err := scanner.Scan(&origin.DID, &origin.Endpoint, &origin.EndpointSource, &origin.Status,
 		&origin.Cursor, &latestSeq, &earliestSeq,
 		&origin.LabelsApplied, &origin.LabelsDuplicated, &origin.RejectedMessages,
 		&lastEventAt, &lastAttemptAt, &origin.Attempts, &origin.LastError,
-		&discoveredAt, &origin.DiscoverySource); err != nil {
+		&discoveredAt, &origin.DiscoverySource, &knownUpstreamSeq); err != nil {
 		return err
 	}
 	if latestSeq.Valid {
@@ -370,6 +372,10 @@ func scanOrigin(scanner originScanner, origin *Origin) error {
 	if earliestSeq.Valid {
 		value := earliestSeq.Int64
 		origin.EarliestSeq = &value
+	}
+	if knownUpstreamSeq.Valid && knownUpstreamSeq.Int64 > 0 {
+		value := knownUpstreamSeq.Int64
+		origin.KnownUpstreamSeq = &value
 	}
 	var err error
 	if origin.LastEventAt, err = decodeTime(lastEventAt); err != nil {

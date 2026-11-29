@@ -982,6 +982,99 @@ func TestSlingshotResolutionAndPolicy(t *testing.T) {
 	}
 }
 
+// TestIdleBehindKnownHead verifies that an origin which advances its cursor
+// during a visit and then pauses past IdleTimeout stays active (instead of
+// sleeping for RevisitInterval) while still behind its relay-reported head,
+// yet cleanly transitions to quiet when it makes no further progress or
+// catches up to the head.
+func TestIdleBehindKnownHead(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	did := "did:plc:laggingmod"
+	labeler := &fakeLabeler{t: t}
+	labeler.add(1, map[string]any{
+		"src": did, "uri": "did:plc:subj-1", "val": "porn",
+		"cts": "2026-05-01T00:00:00Z",
+	})
+	srv := httptest.NewServer(http.HandlerFunc(labeler.handler))
+	t.Cleanup(srv.Close)
+
+	head := int64(100)
+	if err := db.UpsertLabelers(ctx, []store.Labeler{{
+		DID: did, Endpoint: srv.URL, Enabled: true, LastUpstreamSeq: &head,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.UpsertOrigins(ctx, []store.Origin{{DID: did, Endpoint: srv.URL}}); err != nil {
+		t.Fatal(err)
+	}
+
+	engine, err := New(Config{
+		Workers:         1,
+		IdleTimeout:     80 * time.Millisecond,
+		VisitTimeout:    2 * time.Second,
+		RevisitInterval: time.Hour,
+		DIDResolver:     "https://plc.invalid",
+		AllowPrivate:    true,
+		Logger:          quietLogger(),
+	}, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Visit 1: advances from cursor 0 -> 1 (< head 100), then hits IdleTimeout.
+	// Must stay active so the worker resumes without waiting RevisitInterval.
+	o, ok, err := db.GetOrigin(ctx, did)
+	if err != nil || !ok {
+		t.Fatalf("get origin: %v (ok=%v)", err, ok)
+	}
+	if o.KnownUpstreamSeq == nil || *o.KnownUpstreamSeq != head {
+		t.Fatalf("expected KnownUpstreamSeq=%d, got %v", head, o.KnownUpstreamSeq)
+	}
+	out1, err := engine.consume(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out1.Status != store.OriginActive {
+		t.Fatalf("visit 1 status = %q, want %q", out1.Status, store.OriginActive)
+	}
+
+	// Visit 2: re-visited at cursor 1 (< head 100), no new frames arrive before
+	// IdleTimeout. Must transition to quiet so it never busy-loops.
+	o, _, err = db.GetOrigin(ctx, did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Cursor != 1 {
+		t.Fatalf("cursor after visit 1 = %d, want 1", o.Cursor)
+	}
+	out2, err := engine.consume(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out2.Status != store.OriginQuiet {
+		t.Fatalf("visit 2 status = %q, want %q", out2.Status, store.OriginQuiet)
+	}
+
+	// Visit 3: reaches head (seq 100), then hits IdleTimeout. Must be quiet.
+	labeler.add(100, map[string]any{
+		"src": did, "uri": "did:plc:subj-100", "val": "porn",
+		"cts": "2026-05-01T00:01:00Z",
+	})
+	out3, err := engine.consume(ctx, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out3.Status != store.OriginQuiet {
+		t.Fatalf("visit 3 status = %q, want %q", out3.Status, store.OriginQuiet)
+	}
+}
+
 func mustCBOR(value any) []byte {
 	encoded, err := cbor.Marshal(value)
 	if err != nil {

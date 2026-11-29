@@ -298,7 +298,7 @@ func TestStatsAggregation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.RegisteredLabelers != 1 || st.EnabledLabelers != 1 ||
+	if st.DatabaseBytes <= 0 || st.RegisteredLabelers != 1 || st.EnabledLabelers != 1 ||
 		st.TotalAppliedEvents != 1 || st.TotalNegatedEvents != 1 ||
 		st.TotalLabelerValues != 1 || st.UniqueValueNames != 1 ||
 		st.OriginLabelsApplied != 2 ||

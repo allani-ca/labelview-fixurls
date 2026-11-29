@@ -15,6 +15,7 @@ export interface OriginStatus {
   cursor: number
   latestSeq?: number
   earliestSeq?: number
+  knownUpstreamSeq?: number
   historyBasis: 'start' | 'retained' | 'unknown'
   labelsApplied: number
   labelsDuplicated: number

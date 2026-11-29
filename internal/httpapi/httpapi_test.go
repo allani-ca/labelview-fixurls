@@ -561,9 +561,10 @@ func TestUIAndStatsEndpoints(t *testing.T) {
 		t.Fatalf("GET /stats = %d %v %s", statsRes.Code, statsRes.Header(), statsRes.Body)
 	}
 	var body struct {
-		Status string `json:"status"`
+		Status        string `json:"status"`
+		DatabaseBytes int64  `json:"databaseBytes"`
 	}
-	if err := json.Unmarshal(statsRes.Body.Bytes(), &body); err != nil || body.Status != "ok" {
+	if err := json.Unmarshal(statsRes.Body.Bytes(), &body); err != nil || body.Status != "ok" || body.DatabaseBytes <= 0 {
 		t.Fatalf("/stats body = %s, err=%v", statsRes.Body, err)
 	}
 }

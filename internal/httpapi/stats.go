@@ -17,6 +17,7 @@ var embeddedUI embed.FS
 
 type statsResponse struct {
 	Status                 string           `json:"status"`
+	DatabaseBytes          int64            `json:"databaseBytes"`
 	Relay                  relayStatsResp   `json:"relay"`
 	RegisteredLabelers     int64            `json:"registeredLabelers"`
 	EnabledLabelers        int64            `json:"enabledLabelers"`
@@ -95,7 +96,8 @@ func (api api) writeStats(w http.ResponseWriter, ctx context.Context) {
 		return
 	}
 	out := statsResponse{
-		Status: "ok",
+		Status:        "ok",
+		DatabaseBytes: s.DatabaseBytes,
 		Relay: relayStatsResp{
 			Cursor:          s.Relay.Cursor,
 			GapCount:        s.Relay.GapCount,

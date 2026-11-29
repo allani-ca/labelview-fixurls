@@ -10,6 +10,7 @@ import (
 // without scanning label_events.
 type Stats struct {
 	Relay                  State
+	DatabaseBytes          int64
 	RegisteredLabelers     int64
 	EnabledLabelers        int64
 	TotalAppliedEvents     int64
@@ -59,6 +60,12 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 		ActiveOrigins:         []Origin{},
 		TopLabelers:           []LabelerStat{},
 		TopValues:             []ValueStat{},
+	}
+
+	if err := s.readDB.QueryRowContext(ctx, `
+		SELECT (SELECT page_count FROM pragma_page_count) * (SELECT page_size FROM pragma_page_size)`).
+		Scan(&stats.DatabaseBytes); err != nil {
+		return Stats{}, err
 	}
 
 	if err := s.readDB.QueryRowContext(ctx, `
@@ -118,7 +125,7 @@ func (s *Store) Stats(ctx context.Context) (Stats, error) {
 	}
 
 	// Currently active backfill origins (ordered by applied count desc, max 50).
-	activeRows, err := s.readDB.QueryContext(ctx, originColumns+` WHERE status = 'active' ORDER BY labels_applied DESC, did ASC LIMIT 50`)
+	activeRows, err := s.readDB.QueryContext(ctx, originColumns+` WHERE o.status = 'active' ORDER BY o.labels_applied DESC, o.did ASC LIMIT 50`)
 	if err != nil {
 		return Stats{}, err
 	}

@@ -45,6 +45,34 @@ function basisText(basis?: string): string {
   }
 }
 
+function isBehindHead(o?: OriginStatus | null): boolean {
+  if (!o || o.cursor <= 0 || !o.knownUpstreamSeq || o.knownUpstreamSeq <= o.cursor) return false
+  const gap = o.knownUpstreamSeq - o.cursor
+  return gap > 1000 && o.cursor / o.knownUpstreamSeq < 0.99
+}
+
+function effectiveStatus(o?: OriginStatus | null): string {
+  if (!o) return ''
+  if (o.status === 'quiet' && isBehindHead(o)) return 'active'
+  return o.status
+}
+
+function backfillPct(o?: OriginStatus | null): number | null {
+  if (!o || o.cursor <= 0 || !o.knownUpstreamSeq || o.knownUpstreamSeq <= o.cursor) return null
+  if (!isBehindHead(o)) return null
+  return Math.min(99, Math.max(0, Math.floor((o.cursor / o.knownUpstreamSeq) * 100)))
+}
+
+function statusLabelFor(o?: OriginStatus | null): string {
+  const st = effectiveStatus(o)
+  const label = statusText(st)
+  if (st === 'active') {
+    const pct = backfillPct(o)
+    if (pct !== null) return `${label} · ${pct}%`
+  }
+  return label
+}
+
 function matchesStatusBucket(status: string, bucket: StatusBucket): boolean {
   if (bucket === 'all') return true
   if (bucket === 'quiet') return status === 'quiet'
@@ -298,9 +326,16 @@ export function App() {
     return Object.values(map).reduce((sum, n) => sum + n, 0)
   })
 
-  const catchingUpCount = createMemo(
-    () => (stats()?.originsByStatus.active ?? 0) + (stats()?.originsByStatus.pending ?? 0),
-  )
+  const catchingUpCount = createMemo(() => {
+    const list = origins()
+    if (list && list.length > 0) {
+      return list.filter((o) => {
+        const st = effectiveStatus(o)
+        return st === 'active' || st === 'pending'
+      }).length
+    }
+    return (stats()?.originsByStatus.active ?? 0) + (stats()?.originsByStatus.pending ?? 0)
+  })
 
   const filteredOrigins = createMemo(() => {
     const list = origins() ?? []
@@ -308,7 +343,7 @@ export function App() {
     const q = dirSearch().trim().toLowerCase()
     const profs = profiles()
     return list
-      .filter((o) => matchesStatusBucket(o.status, bucket))
+      .filter((o) => matchesStatusBucket(effectiveStatus(o), bucket))
       .filter((o) => {
         if (!q) return true
         const p = profs[o.did]
@@ -555,12 +590,12 @@ export function App() {
                     </h2>
                     <p class="card-sub" title={did()}>
                       {handleOrHost()}
-                      <Show when={labelerOrigin()?.status}>
-                        {(st) => (
+                      <Show when={labelerOrigin()}>
+                        {(orig) => (
                           <>
                             {' · '}
-                            <span class={`dot dot-${st()}`} aria-hidden="true" />
-                            {statusText(st())}
+                            <span class={`dot dot-${effectiveStatus(orig())}`} aria-hidden="true" />
+                            {statusLabelFor(orig())}
                           </>
                         )}
                       </Show>
@@ -832,8 +867,8 @@ export function App() {
                       {fmtRelTime(o.lastEventAt)}
                     </td>
                     <td class="status-cell" title={o.lastError || undefined}>
-                      <span class={`dot dot-${o.status}`} aria-hidden="true" />
-                      {statusText(o.status)}
+                      <span class={`dot dot-${effectiveStatus(o)}`} aria-hidden="true" />
+                      {statusLabelFor(o)}
                     </td>
                   </tr>
                 )}

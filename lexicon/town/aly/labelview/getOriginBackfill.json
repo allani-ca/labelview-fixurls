@@ -121,6 +121,11 @@
           "type": "integer",
           "description": "The lowest sequence observed from the origin; absent before the first message."
         },
+        "knownUpstreamSeq": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The highest upstream sequence reported for this labeler by the relay registry; absent when unknown."
+        },
         "historyBasis": {
           "type": "string",
           "knownValues": ["start", "retained", "unknown"],
