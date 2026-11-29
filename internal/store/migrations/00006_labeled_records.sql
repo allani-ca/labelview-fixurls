@@ -21,44 +21,37 @@ CREATE TABLE labeled_records (
     next_lookup INTEGER NOT NULL DEFAULT (unixepoch())
 );
 
--- Preserve already-resolved post metadata from labeled_posts.
+-- Single-pass backfill via covering index label_events_subject_created:
+-- range-scan only at://did:* URIs in sorted subject_uri order (zero temp sort,
+-- skipping account DID labels) and join any already-resolved labeled_posts
+-- metadata once per distinct URI.
 INSERT INTO labeled_records (
-    id, uri, cid, created_at, latest_label_at, sort_key, deleted, next_lookup
+    uri, cid, created_at, latest_label_at, sort_key, deleted, next_lookup
 )
 SELECT
-    p.id,
-    p.uri,
-    p.cid,
-    p.created_at,
-    coalesce((SELECT max(e.created_key) FROM label_events e WHERE e.subject_uri = p.uri), ''),
+    s.subject_uri,
+    coalesce(p.cid, ''),
+    coalesce(p.created_at, ''),
+    s.latest_label_at,
     CASE
-        WHEN p.created_at != '' THEN p.created_at
-        ELSE coalesce((SELECT max(e.created_key) FROM label_events e WHERE e.subject_uri = p.uri), '')
+        WHEN coalesce(p.created_at, '') != '' THEN p.created_at
+        ELSE s.latest_label_at
     END,
     0,
-    p.next_lookup
-FROM labeled_posts p;
-
--- Backfill all other DID-addressed AT-URIs across every collection already
--- present in label_events.
-INSERT INTO labeled_records (uri, latest_label_at, sort_key)
-SELECT
-    e.subject_uri,
-    max(e.created_key),
-    max(e.created_key)
-FROM label_events e
-WHERE e.subject_uri GLOB 'at://did:*/*/*'
-  AND instr(substr(e.subject_uri, 6), '/') > 1
-  AND instr(substr(e.subject_uri, instr(substr(e.subject_uri, 6), '/') + 6), '/') > 1
-  AND length(substr(e.subject_uri, instr(substr(e.subject_uri, 6), '/') + 6))
-      > instr(substr(e.subject_uri, instr(substr(e.subject_uri, 6), '/') + 6), '/')
-GROUP BY e.subject_uri
-ON CONFLICT (uri) DO UPDATE SET
-    latest_label_at = max(labeled_records.latest_label_at, excluded.latest_label_at),
-    sort_key = CASE
-        WHEN labeled_records.created_at != '' THEN labeled_records.created_at
-        ELSE max(labeled_records.sort_key, excluded.latest_label_at)
-    END;
+    coalesce(p.next_lookup, unixepoch())
+FROM (
+    SELECT
+        subject_uri,
+        max(created_key) AS latest_label_at
+    FROM label_events
+    WHERE subject_uri >= 'at://did:' AND subject_uri < 'at://did;'
+      AND instr(substr(subject_uri, 6), '/') > 1
+      AND instr(substr(subject_uri, instr(substr(subject_uri, 6), '/') + 6), '/') > 1
+      AND length(substr(subject_uri, instr(substr(subject_uri, 6), '/') + 6))
+          > instr(substr(subject_uri, instr(substr(subject_uri, 6), '/') + 6), '/')
+    GROUP BY subject_uri
+) s
+LEFT JOIN labeled_posts p ON p.uri = s.subject_uri;
 
 DROP TRIGGER IF EXISTS queue_labeled_post;
 DROP TABLE labeled_posts;
