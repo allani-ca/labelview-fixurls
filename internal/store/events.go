@@ -1,0 +1,123 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+// ListServiceEvents returns stored labeler service declaration events in relay
+// sequence order. Delete operations carry a nil Record.
+func (s *Store) ListServiceEvents(ctx context.Context) ([]ServiceEvent, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT sequence, labeler_did, operation, collection, record, received_at
+		FROM service_events ORDER BY sequence`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	events := []ServiceEvent{}
+	for rows.Next() {
+		var event ServiceEvent
+		var receivedAt string
+		if err := rows.Scan(&event.Sequence, &event.LabelerDID, &event.Operation,
+			&event.Collection, &event.Record, &receivedAt); err != nil {
+			return nil, err
+		}
+		if event.ReceivedAt, err = decodeTime(receivedAt); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+// ListEvents returns one page of a labeler's events, newest first by
+// creation time. Ordering and the page cursor use the full-precision
+// creation key, so fractional seconds beyond nanoseconds order correctly.
+func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, error) {
+	if query.Limit == 0 {
+		query.Limit = 50
+	}
+	if query.Limit < 1 || query.Limit > 200 {
+		return EventPage{}, ErrInvalidLimit
+	}
+	if query.BeforeID < 0 {
+		return EventPage{}, ErrInvalidCursor
+	}
+
+	statement := `
+		SELECT id, sequence, upstream_sequence, batch_position, signature, labeler_did, subject_uri,
+			subject_cid, value, negated, created_at, expires_at, received_at, raw_cbor
+		FROM label_events WHERE labeler_did = ?`
+	arguments := []any{query.LabelerDID}
+	if query.BeforeID > 0 {
+		var createdKey string
+		err := s.db.QueryRowContext(ctx, `
+			SELECT created_key FROM label_events WHERE id = ? AND labeler_did = ?`,
+			query.BeforeID, query.LabelerDID).Scan(&createdKey)
+		if errors.Is(err, sql.ErrNoRows) {
+			return EventPage{}, ErrInvalidCursor
+		}
+		if err != nil {
+			return EventPage{}, err
+		}
+		statement += " AND (created_key, id) < (?, ?)"
+		arguments = append(arguments, createdKey, query.BeforeID)
+	}
+	statement += " ORDER BY created_key DESC, id DESC LIMIT ?"
+	arguments = append(arguments, query.Limit+1)
+
+	rows, err := s.db.QueryContext(ctx, statement, arguments...)
+	if err != nil {
+		return EventPage{}, err
+	}
+	defer rows.Close()
+
+	page := EventPage{Events: make([]Event, 0, query.Limit)}
+	for rows.Next() {
+		if len(page.Events) == query.Limit {
+			page.NextBeforeID = page.Events[len(page.Events)-1].ID
+			break
+		}
+		event, err := scanEvent(rows)
+		if err != nil {
+			return EventPage{}, err
+		}
+		page.Events = append(page.Events, event)
+	}
+	return page, rows.Err()
+}
+
+func scanEvent(rows *sql.Rows) (Event, error) {
+	var event Event
+	var sequence sql.NullInt64
+	var createdAt, receivedAt, expiresAt string
+	err := rows.Scan(&event.ID, &sequence, &event.UpstreamSequence,
+		&event.BatchPosition, &event.Signature, &event.LabelerDID, &event.SubjectURI,
+		&event.SubjectCID, &event.Value, &event.Negated, &createdAt, &expiresAt,
+		&receivedAt, &event.RawCBOR)
+	if err != nil {
+		return Event{}, err
+	}
+	if sequence.Valid {
+		event.Sequence = sequence.Int64
+	}
+	event.CreatedAt, err = decodeTime(createdAt)
+	if err != nil {
+		return Event{}, err
+	}
+	event.ReceivedAt, err = decodeTime(receivedAt)
+	if err != nil {
+		return Event{}, err
+	}
+	if expiresAt != "" {
+		value, err := decodeTime(expiresAt)
+		if err != nil {
+			return Event{}, err
+		}
+		event.ExpiresAt = &value
+	}
+	return event, nil
+}

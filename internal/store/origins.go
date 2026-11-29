@@ -1,0 +1,318 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// UpsertOrigins records discovered backfill origins. New rows keep their
+// discovery provenance; existing rows only refresh the registry's endpoint
+// hint unless a verified DID-document endpoint has been resolved for them.
+func (s *Store) UpsertOrigins(ctx context.Context, origins []Origin) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := encodeTime(time.Now())
+	for _, origin := range origins {
+		if origin.DID == "" {
+			return errors.New("origin DID is required")
+		}
+		endpointSource := ""
+		if origin.Endpoint != "" {
+			endpointSource = "registry"
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO origins (did, endpoint, endpoint_source, discovered_at, discovery_source, updated_at)
+			VALUES (?, ?, ?, ?, 'registry', ?)
+			ON CONFLICT (did) DO UPDATE SET
+				endpoint = excluded.endpoint,
+				endpoint_source = excluded.endpoint_source,
+				updated_at = excluded.updated_at
+			WHERE origins.endpoint_source = '' OR origins.endpoint_source = 'registry'`,
+			origin.DID, origin.Endpoint, endpointSource, now, now)
+		if err != nil {
+			return fmt.Errorf("upsert origin %q: %w", origin.DID, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// UpsertDeclaredOrigins records backfill origins discovered from service
+// declaration events. Existing rows keep whatever the registry reported.
+func (s *Store) UpsertDeclaredOrigins(ctx context.Context, dids []string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := encodeTime(time.Now())
+	for _, did := range dids {
+		if did == "" {
+			return errors.New("origin DID is required")
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO origins (did, discovered_at, discovery_source, updated_at)
+			VALUES (?, ?, 'declaration', ?)
+			ON CONFLICT (did) DO NOTHING`,
+			did, now, now); err != nil {
+			return fmt.Errorf("upsert declared origin %q: %w", did, err)
+		}
+	}
+	return tx.Commit()
+}
+
+// ApplyOriginFrame atomically claims the origin's sequence, applies the
+// message's labels (deduplicating against labels already delivered by the
+// relay or an earlier replay), and updates coverage counters. A message whose
+// sequence is not ahead of the durable cursor is a replay and is skipped.
+func (s *Store) ApplyOriginFrame(ctx context.Context, frame OriginFrame) (applied int64, duplicated int64, err error) {
+	if frame.DID == "" {
+		return 0, 0, errors.New("origin DID is required")
+	}
+	if frame.Seq <= 0 {
+		return 0, 0, errors.New("origin sequence must be positive")
+	}
+	if frame.RejectedReason == "" && len(frame.Events) == 0 {
+		return 0, 0, errors.New("origin frame carries no labels")
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `
+		UPDATE origins SET cursor = ?, earliest_seq = coalesce(earliest_seq, ?), updated_at = ?
+		WHERE did = ? AND cursor < ?`,
+		frame.Seq, frame.Seq, encodeTime(frame.ReceivedAt), frame.DID, frame.Seq)
+	if err != nil {
+		return 0, 0, fmt.Errorf("advance origin cursor: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return 0, 0, err
+	}
+	if affected == 0 {
+		// Distinguish a replay (sequence already claimed) from an unknown
+		// origin: the latter must never be silently skipped.
+		var cursor int64
+		err := tx.QueryRowContext(ctx, "SELECT cursor FROM origins WHERE did = ?", frame.DID).Scan(&cursor)
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, fmt.Errorf("unknown origin %q", frame.DID)
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		return 0, 0, nil
+	}
+
+	for position, event := range frame.Events {
+		var expiresAt string
+		if event.ExpiresAt != nil {
+			expiresAt = encodeTime(*event.ExpiresAt)
+		}
+		createdKey := event.CreatedKey
+		if createdKey == "" {
+			createdKey = creationKeyFromTime(event.CreatedAt)
+		}
+		insert, err := tx.ExecContext(ctx, `
+			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_did,
+				subject_uri, subject_cid, value, negated, created_at, created_key, expires_at,
+				received_at, signature, raw_cbor, via)
+			VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT DO NOTHING`,
+			event.UpstreamSequence, position, event.LabelerDID,
+			event.SubjectURI, event.SubjectCID, event.Value, event.Negated,
+			encodeTime(event.CreatedAt), createdKey, expiresAt,
+			encodeTime(frame.ReceivedAt), event.Signature, event.RawCBOR, ViaOrigin)
+		if err != nil {
+			return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
+				position, frame.Seq, err)
+		}
+		rows, err := insert.RowsAffected()
+		if err != nil {
+			return 0, 0, err
+		}
+		if rows == 1 {
+			applied++
+		} else {
+			duplicated++
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE origins SET
+			latest_seq = max(coalesce(latest_seq, 0), ?),
+			labels_applied = labels_applied + ?,
+			labels_duplicated = labels_duplicated + ?,
+			rejected_messages = rejected_messages + ?,
+			last_event_at = ?,
+			last_error = ?,
+			updated_at = ?
+		WHERE did = ?`,
+		frame.Seq, applied, duplicated, rejectedCount(frame), encodeTime(frame.ReceivedAt),
+		frame.RejectedReason, encodeTime(frame.ReceivedAt), frame.DID); err != nil {
+		return 0, 0, fmt.Errorf("update origin coverage: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return applied, duplicated, nil
+}
+
+func rejectedCount(frame OriginFrame) int64 {
+	if frame.RejectedReason != "" {
+		return 1
+	}
+	return 0
+}
+
+// MarkOriginResult records one backfill visit's outcome. Attempts reset to
+// zero on any successful visit (even a quiet one) and grow on failures.
+func (s *Store) MarkOriginResult(ctx context.Context, did string, outcome OriginOutcome) error {
+	if did == "" {
+		return errors.New("origin DID is required")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := encodeTime(time.Now())
+	if outcome.ResolvedEndpoint != "" {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE origins SET endpoint = ?, endpoint_source = ?, updated_at = ? WHERE did = ?`,
+			outcome.ResolvedEndpoint, outcome.ResolvedSource, now, did); err != nil {
+			return fmt.Errorf("record resolved origin endpoint: %w", err)
+		}
+	}
+	if outcome.Status == OriginDeferred {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE origins SET status = ?, attempts = ?, last_error = ?, updated_at = ?
+			WHERE did = ?`,
+			outcome.Status, outcome.Attempts, outcome.LastError, now, did); err != nil {
+			return fmt.Errorf("record deferred origin: %w", err)
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE origins SET status = ?, attempts = ?, last_error = ?, last_attempt_at = ?, updated_at = ?
+			WHERE did = ?`,
+			outcome.Status, outcome.Attempts, outcome.LastError, now, now, did); err != nil {
+			return fmt.Errorf("record origin visit result: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// GetOrigin returns one backfill origin by DID.
+func (s *Store) GetOrigin(ctx context.Context, did string) (Origin, bool, error) {
+	var origin Origin
+	row := s.db.QueryRowContext(ctx, originColumns+" WHERE did = ?", did)
+	if err := scanOrigin(row, &origin); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Origin{}, false, nil
+		}
+		return Origin{}, false, err
+	}
+	return origin, true, nil
+}
+
+// ListOrigins returns one page of backfill origins in DID order.
+func (s *Store) ListOrigins(ctx context.Context, query OriginQuery) (OriginPage, error) {
+	if query.Limit == 0 {
+		query.Limit = defaultLabelerLimit
+	}
+	if query.Limit < 1 || query.Limit > 200 {
+		return OriginPage{}, ErrInvalidLimit
+	}
+	statement := originColumns
+	arguments := []any{}
+	if query.AfterDID != "" {
+		statement += " WHERE did > ?"
+		arguments = append(arguments, query.AfterDID)
+	}
+	statement += " ORDER BY did LIMIT ?"
+	arguments = append(arguments, query.Limit+1)
+
+	rows, err := s.db.QueryContext(ctx, statement, arguments...)
+	if err != nil {
+		return OriginPage{}, err
+	}
+	defer rows.Close()
+
+	page := OriginPage{Origins: []Origin{}}
+	for rows.Next() {
+		var origin Origin
+		if err := scanOrigin(rows, &origin); err != nil {
+			return OriginPage{}, err
+		}
+		if len(page.Origins) == query.Limit {
+			page.NextDID = page.Origins[query.Limit-1].DID
+			break
+		}
+		page.Origins = append(page.Origins, origin)
+	}
+	return page, rows.Err()
+}
+
+// ListAllOrigins returns every backfill origin in DID order, for the engine's
+// scheduler. It is not exposed over the public API.
+func (s *Store) ListAllOrigins(ctx context.Context) ([]Origin, error) {
+	rows, err := s.db.QueryContext(ctx, originColumns+" ORDER BY did")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	origins := []Origin{}
+	for rows.Next() {
+		var origin Origin
+		if err := scanOrigin(rows, &origin); err != nil {
+			return nil, err
+		}
+		origins = append(origins, origin)
+	}
+	return origins, rows.Err()
+}
+
+const originColumns = `
+	SELECT did, endpoint, endpoint_source, status, cursor, latest_seq, earliest_seq,
+		labels_applied, labels_duplicated, rejected_messages, last_event_at, last_attempt_at,
+		attempts, last_error, discovered_at, discovery_source FROM origins`
+
+type originScanner interface{ Scan(dest ...any) error }
+
+func scanOrigin(scanner originScanner, origin *Origin) error {
+	var latestSeq, earliestSeq sql.NullInt64
+	var lastEventAt, lastAttemptAt, discoveredAt string
+	if err := scanner.Scan(&origin.DID, &origin.Endpoint, &origin.EndpointSource, &origin.Status,
+		&origin.Cursor, &latestSeq, &earliestSeq,
+		&origin.LabelsApplied, &origin.LabelsDuplicated, &origin.RejectedMessages,
+		&lastEventAt, &lastAttemptAt, &origin.Attempts, &origin.LastError,
+		&discoveredAt, &origin.DiscoverySource); err != nil {
+		return err
+	}
+	if latestSeq.Valid {
+		value := latestSeq.Int64
+		origin.LatestSeq = &value
+	}
+	if earliestSeq.Valid {
+		value := earliestSeq.Int64
+		origin.EarliestSeq = &value
+	}
+	var err error
+	if origin.LastEventAt, err = decodeTime(lastEventAt); err != nil {
+		return err
+	}
+	if origin.LastAttemptAt, err = decodeTime(lastAttemptAt); err != nil {
+		return err
+	}
+	origin.DiscoveredAt, err = decodeTime(discoveredAt)
+	return err
+}

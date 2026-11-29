@@ -1,0 +1,51 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.defs",
+  "defs": {
+    "labeler": {
+      "type": "object",
+      "description": "A labeler registered with the mirrored community relay.",
+      "required": ["did", "enabled", "declarations"],
+      "properties": {
+        "did": {
+          "type": "string",
+          "format": "did",
+          "description": "DID of the labeler service."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "Service endpoint as reported by the relay; absent when unknown."
+        },
+        "source": {
+          "type": "string",
+          "description": "How the relay knows this labeler; absent when unknown."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the relay currently mirrors this labeler."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the relay first listed the labeler; absent when the relay does not report it."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the relay last updated the listing; absent when the relay does not report it."
+        },
+        "lastUpstreamSeq": {
+          "type": "integer",
+          "description": "The labeler's own firehose sequence the relay has consumed through; absent when unknown."
+        },
+        "declarations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Lexicon NSIDs of the labeler's declared service collections."
+        }
+      }
+    }
+  }
+}

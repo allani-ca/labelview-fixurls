@@ -1,0 +1,150 @@
+# Reference
+
+## Command-line flags and environment variables
+
+CLI flags take precedence over environment variables. Empty environment variables fall back to the default value. Invalid boolean, integer, or duration environment variables exit with status `2`. Invalid URLs, negative limits or durations, or invalid collection NSIDs exit with status `1` on startup.
+
+| Flag                    | Environment variable             | Default                                                 | Description                                                                                                                     |
+| ----------------------- | -------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `-relay-url`            | `LABELVIEW_RELAY_URL`            | `https://relay.labeler.community`                       | Community labeler relay base URL. Must be HTTP or HTTPS with no credentials, query, or fragment.                                |
+| `-db`                   | `LABELVIEW_DB`                   | `labelview.db` (`Dockerfile` sets `/data/labelview.db`) | SQLite database file path. Migrations run automatically on startup.                                                             |
+| `-addr`                 | `LABELVIEW_ADDR`                 | `:8080`                                                 | TCP listen address for the HTTP server.                                                                                         |
+| `-bootstrap-events`     | `LABELVIEW_BOOTSTRAP_EVENTS`     | `0` (uses `100000`)                                     | Maximum relay events replayed behind `head_seq` on a fresh database. Ignored once a cursor is stored.                           |
+| `-backfill`             | `LABELVIEW_BACKFILL`             | `true`                                                  | Enables the per-labeler origin backfill engine. Origin discovery runs even when `false`.                                        |
+| `-backfill-workers`     | `LABELVIEW_BACKFILL_WORKERS`     | `8`                                                     | Maximum concurrent labeler `subscribeLabels` connections.                                                                       |
+| `-backfill-max-origins` | `LABELVIEW_BACKFILL_MAX_ORIGINS` | `0`                                                     | Backfills at most the first `N` discovered origins in DID order. `0` backfills all discovered origins.                          |
+| `-backfill-idle`        | `LABELVIEW_BACKFILL_IDLE`        | `1m0s`                                                  | Time a quiet origin stream holds a worker before releasing it as `quiet`.                                                       |
+| `-backfill-visit`       | `LABELVIEW_BACKFILL_VISIT`       | `2m0s`                                                  | Maximum time an active origin stream holds a worker before yielding as `active`.                                                |
+| `-backfill-revisit`     | `LABELVIEW_BACKFILL_REVISIT`     | `10m0s`                                                 | Interval before revisiting a `quiet` origin.                                                                                    |
+| `-backfill-collections` | `LABELVIEW_BACKFILL_COLLECTIONS` | `app.bsky.labeler.service`                              | Comma-separated declaration collection NSIDs that mark `#service` `create` and `update` frames as backfill origins.             |
+| `-did-resolver`         | `LABELVIEW_DID_RESOLVER`         | `https://plc.directory`                                 | Base URL for `did:plc` DID document resolution via `GET /{did}`. Must be HTTP or HTTPS with no credentials, query, or fragment. |
+
+## HTTP and XRPC API
+
+All endpoints accept only `GET`, `HEAD`, and `OPTIONS`, return `Access-Control-Allow-Origin: *` and `Cache-Control: no-store`, and reject unknown query parameters. Query strings longer than 12 KiB return `InvalidRequest`.
+
+XRPC methods live under `/xrpc/` in the `town.aly.labelview` namespace with Lexicon schemas in `lexicon/town/aly/labelview/`. AT Protocol `bytes` fields (`signature` and `rawLabel`) serialize as `{"$bytes": "<base64>"}`.
+
+### `GET /xrpc/town.aly.labelview.getLabelers`
+
+Lists labelers in the mirrored registry in ascending DID order.
+
+Parameters:
+
+- `limit`: Optional integer from `1` to `200`. Default `50`.
+- `cursor`: Optional opaque continuation token bound to `getLabelers`.
+
+Response (`200 OK`):
+
+- `labelers`: Array of `town.aly.labelview.defs#labeler` objects (`did`, `enabled`, `declarations`, and optional `endpoint`, `source`, `createdAt`, `updatedAt`, `lastUpstreamSeq`).
+- `cursor`: Present only when another page exists.
+
+Errors: `InvalidRequest` (`400`, or `405` on disallowed HTTP method), `InvalidCursor` (`400`), `InternalServerError` (`500`).
+
+### `GET /xrpc/town.aly.labelview.getLabeler`
+
+Returns one labeler's registry record.
+
+Parameters:
+
+- `labeler`: Required DID (`format: did`).
+
+Response (`200 OK`):
+
+- `labeler`: `town.aly.labelview.defs#labeler` object.
+
+Errors: `InvalidRequest` (`400` or `405`), `LabelerNotFound` (`404`), `InternalServerError` (`500`).
+
+### `GET /xrpc/town.aly.labelview.getLabelerEvents`
+
+Lists one labeler's label events newest first by full-precision creation timestamp and row ID `(created_key DESC, id DESC)`. Cursors remain stable as newer events arrive. Delisted labelers with stored events remain readable.
+
+Parameters:
+
+- `labeler`: Required DID (`format: did`).
+- `limit`: Optional integer from `1` to `200`. Default `50`.
+- `cursor`: Optional opaque continuation token bound to the requested `labeler`.
+
+Response (`200 OK`):
+
+- `events`: Array of `labelEvent` objects containing `id`, `upstreamSequence`, `batchPosition`, `labelerDid`, `subjectUri`, `value`, `negated`, `createdAt`, `receivedAt`, and optional `sequence` (absent for origin-backfilled rows), `subjectCid`, `expiresAt`, `signature` (`bytes`), and `rawLabel` (`bytes`, exact original CBOR).
+- `cursor`: Present only when another page exists.
+
+Errors: `InvalidRequest` (`400` or `405`), `InvalidCursor` (`400`), `LabelerNotFound` (`404`, returned when the labeler is absent from the registry and has no events on the first page), `InternalServerError` (`500`).
+
+### `GET /xrpc/town.aly.labelview.getOriginBackfill`
+
+Reports per-labeler origin backfill coverage and progress.
+
+Parameters:
+
+- `origin`: Optional DID (`format: did`). Returns a one-element `origins` array for that DID. Cannot be combined with `limit` or `cursor`.
+- `limit`: Optional integer from `1` to `200`. Default `50`.
+- `cursor`: Optional opaque continuation token bound to `getOriginBackfill`.
+
+Response (`200 OK`):
+
+- `origins`: Array of `originStatus` objects containing `did`, `status`, `cursor`, `historyBasis`, `labelsApplied`, `labelsDuplicated`, `rejectedMessages`, `attempts`, and optional `endpoint`, `endpointSource`, `discoverySource`, `discoveredAt`, `latestSeq`, `earliestSeq`, `lastEventAt`, `lastAttemptAt`, and `lastError`.
+- `cursor`: Present only when another page exists in paginated mode.
+
+Errors: `InvalidRequest` (`400` or `405`), `InvalidCursor` (`400`), `OriginNotFound` (`404`), `InternalServerError` (`500`).
+
+### Unknown XRPC methods and non-XRPC routes
+
+- Unknown `/xrpc/{method}` paths return `404` with `{"error":"MethodNotFound","message":"method not found"}`.
+- Unknown non-XRPC paths return `404` with `{"error":"not_found"}`.
+
+### `GET /healthz`
+
+Operational non-XRPC health endpoint. Returns `200 OK` when SQLite is readable, `503 Service Unavailable` with `{"error":"storage_unavailable"}` on storage error, and `405 Method Not Allowed` with `{"error":"method_not_allowed"}` on non-read methods.
+
+Response fields (`200 OK`):
+
+- `status`: Always `"ok"`.
+- `cursor`: Last applied relay sequence (`0` before the first frame).
+- `lastFrameAt`: RFC 3339 timestamp of the last applied or quarantined relay frame. Absent before the first frame.
+- `gapCount`: Total rows in `replay_gaps`.
+- `quarantineCount`: Total rows in `quarantined_frames`.
+- `lastGap`: Latest gap object (`fromSequence`, `toSequence`, `reason`, `detectedAt`). Absent when `gapCount` is `0`.
+
+## Storage and ingest semantics
+
+### SQLite configuration
+
+`store.Open` opens a single serialized connection (`SetMaxOpenConns(1)`), enables `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, and `PRAGMA temp_store = MEMORY`, and applies embedded Goose migrations in `internal/store/migrations/`.
+
+### Relay mirror
+
+- **Relay identity binding.** `BindRelay` locks `relay_state.identity` to the normalized `-relay-url` on first start. Starting against a different relay URL returns `ErrRelayMismatch`.
+- **Fresh-database bootstrap.** When `relay_state.cursor` is `0`, `labelview` reads `/_health` from the relay and starts subscribing at `max(0, retention_floor-1, head_seq-bootstrap_events)`.
+- **Frame atomicity.** Each `#labels` or `#service` frame updates `relay_state.cursor` and writes its rows, gaps, and declared origins in one SQLite transaction. Replayed sequences (`sequence <= cursor`) are ignored.
+- **Replay gaps.** Exclusive sequence intervals `(from_sequence, to_sequence)` are recorded idempotently in `replay_gaps` with reason `PreRetentionHistory` (sequences below `retention_floor` when `retention_floor > 1`), `RetainedButSkipped` (retained sequences skipped by `-bootstrap-events`), or `OutdatedCursor` (relay dropped the requested cursor past retention).
+- **Quarantine.** Deterministically invalid relay frames (undecodable label CBOR, `src` mismatch, invalid DID, malformed timestamp or expiry, unknown service operation, non-map service record) are stored verbatim in `quarantined_frames` atomically with the cursor advance so the stream continues.
+- **Unknown extension frames.** Relay frames with unknown `op` or `t` values are logged once per connection and ignored.
+- **Registry snapshots.** The relay client fetches `/xrpc/community.labeler.sync.getLabelers` every 10 minutes (retrying after 30 seconds on error) and replaces `labelers` atomically. Removed DIDs are tombstoned in `delisted_labelers` so historical `#service` replays cannot resurrect them. Malformed registry entries are isolated in `rejected_registry_entries` while keeping any last-known-good row.
+- **Service declarations.** `#service` frames store raw CBOR records verbatim in `service_events` (nil on `delete`). `create` and `update` frames discover non-tombstoned labelers into `labelers` and, when `collection` matches `-backfill-collections`, record backfill origins in `origins`. `service_events` is readable via `store.ListServiceEvents` and is not exposed over HTTP.
+
+### Origin backfill
+
+- **Deduplication.** `label_events` enforces a canonical unique index on `(labeler_did, subject_uri, subject_cid, value, negated, created_at, expires_at)`. Labels arriving from both the relay and an origin collapse to one row. Backfilled rows keep `sequence = NULL` and `via = 1`.
+- **Signatures.** `labelview` stores label signatures and raw CBOR bytes verbatim and does not cryptographically verify signatures. Both relay and origin ingest require each label's `src` field to match the carrying stream's DID.
+- **Scheduling and fairness.** Eligible origins (all discovered origins, or the first `-backfill-max-origins` in DID order) are dispatched least-recently-attempted first across `-backfill-workers` workers. Quiet streams release after `-backfill-idle` as `quiet` and revisit after `-backfill-revisit`. Active nonstop streams yield after `-backfill-visit` as `active` and resume after older due origins. Failing origins back off exponentially from 30 seconds to 1 hour.
+- **Endpoint provenance.** For each origin, the engine resolves the labeler's DID document (`did:plc` via `-did-resolver`, `did:web` via `https://<host>/.well-known/did.json` with `document.id` checked against the DID) and looks for an `AtprotoLabeler` service entry (`endpointSource: "didDocument"`). Verified endpoints stay cached until the origin enters `backoff`, when the engine re-resolves so migrated labelers recover. If DID resolution fails transiently, the engine falls back to the relay registry hint (`endpointSource: "registry"`), normalizing bare hostnames (such as `mod.bsky.app`) to `https://`. If an authoritative DID document resolves cleanly without an `AtprotoLabeler` service or with a blocked endpoint, the engine does not fall back to the registry hint.
+
+## Outbound network safety policy
+
+All origin connections (`did:web` fetches and `subscribeLabels` WebSockets) pass both URL validation and a dial-time TCP socket control (`controlAddress`), including across up to 5 HTTP redirects:
+
+- Schemes must be `http` or `https` (`ws` or `wss` for WebSockets) with no credentials, query string, or fragment on base endpoints.
+- Ports are restricted to `80` and `443`.
+- Non-public hostnames (`localhost`, `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`) are rejected before DNS resolution.
+- Resolved IP addresses must be global unicast TCP addresses outside blocked ranges: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`, `64:ff9b::/96`, `64:ff9b:1::/48`, `100::/64`, `2001::/32`, `2001:2::/48`, `2001:db8::/32`, `2002::/16`, `fc00::/7`, `fe80::/10`, and `ff00::/8`, including IPv4-mapped IPv6 forms.
+- The operator-configured `-did-resolver` URL is not IP-guarded so private PLC directory mirrors work.
+
+## Operational limits
+
+- One process per SQLite database file. Multi-writer access is unsupported.
+- HTTP server timeouts: `ReadHeaderTimeout` is 10 seconds, `ReadTimeout` is 15 seconds, `WriteTimeout` is 30 seconds, `IdleTimeout` is 60 seconds, and graceful shutdown drain is 10 seconds.
+- Relay HTTP requests and WebSocket dials time out at 15 seconds. The relay WebSocket read limit is 16 MiB. Relay pings run every 1 minute with a 15-second timeout. Reconnect backoff grows from 1 second to 30 seconds.
+- Origin HTTP DID document fetches time out at 15 seconds and cap response bodies at 1 MiB. The origin WebSocket read limit is 16 MiB.
+- Event and labeler API page limits cap at `200`. Relay client registry requests use page size `100`.

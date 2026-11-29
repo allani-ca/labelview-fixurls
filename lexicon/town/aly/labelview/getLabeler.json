@@ -1,0 +1,48 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getLabeler",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Get one labeler's registry entry as mirrored from the community relay.",
+      "parameters": {
+        "type": "params",
+        "required": ["labeler"],
+        "properties": {
+          "labeler": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the labeler to look up."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labeler"],
+          "properties": {
+            "labeler": {
+              "type": "ref",
+              "ref": "town.aly.labelview.defs#labeler"
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest",
+          "description": "The query parameters are malformed."
+        },
+        {
+          "name": "LabelerNotFound",
+          "description": "No labeler with that DID is registered."
+        },
+        {
+          "name": "InternalServerError",
+          "description": "The storage layer is unavailable."
+        }
+      ]
+    }
+  }
+}

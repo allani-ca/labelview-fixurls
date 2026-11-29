@@ -1,0 +1,60 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getLabelers",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List labelers currently registered with the relay mirror, in DID order.",
+      "parameters": {
+        "type": "params",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum number of labelers to return."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continuation cursor from a previous response."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["labelers"],
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Cursor for the next page; absent when the listing is complete."
+            },
+            "labelers": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "town.aly.labelview.defs#labeler"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest",
+          "description": "The query parameters are malformed."
+        },
+        {
+          "name": "InvalidCursor",
+          "description": "The cursor is not valid for this method."
+        },
+        {
+          "name": "InternalServerError",
+          "description": "The storage layer is unavailable."
+        }
+      ]
+    }
+  }
+}

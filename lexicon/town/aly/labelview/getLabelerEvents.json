@@ -1,0 +1,150 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getLabelerEvents",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List a labeler's mirrored label events, newest first.",
+      "parameters": {
+        "type": "params",
+        "required": ["labeler"],
+        "properties": {
+          "labeler": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the labeler whose events are requested."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum number of events to return."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continuation cursor from a previous response; bound to the labeler."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["events"],
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Cursor for the next page; absent when all events have been returned. Stable while newer events arrive."
+            },
+            "events": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#labelEvent"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest",
+          "description": "The query parameters are malformed."
+        },
+        {
+          "name": "InvalidCursor",
+          "description": "The cursor is not valid for this labeler."
+        },
+        {
+          "name": "LabelerNotFound",
+          "description": "No labeler with that DID is registered."
+        },
+        {
+          "name": "InternalServerError",
+          "description": "The storage layer is unavailable."
+        }
+      ]
+    },
+    "labelEvent": {
+      "type": "object",
+      "description": "One label as mirrored from the relay's sequenced stream or backfilled from the labeler's own stream.",
+      "required": [
+        "id",
+        "upstreamSequence",
+        "batchPosition",
+        "labelerDid",
+        "subjectUri",
+        "value",
+        "negated",
+        "createdAt",
+        "receivedAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Stable storage row identifier."
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Relay sequence number of the frame carrying the label; absent when the label was backfilled from the labeler's own stream."
+        },
+        "upstreamSequence": {
+          "type": "integer",
+          "description": "Sequence number in the labeler's own firehose."
+        },
+        "batchPosition": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Position of the label within its frame."
+        },
+        "labelerDid": {
+          "type": "string",
+          "format": "did",
+          "description": "DID of the labeler that originated the label."
+        },
+        "subjectUri": {
+          "type": "string",
+          "description": "at-uri of the labeled resource, or a DID for account-wide labels."
+        },
+        "subjectCid": {
+          "type": "string",
+          "description": "CID of the labeled record version; absent when the labeler reported none."
+        },
+        "value": {
+          "type": "string",
+          "description": "The label value."
+        },
+        "negated": {
+          "type": "boolean",
+          "description": "True when this label negates a previous one."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the labeler created the label."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the label stops applying; absent for permanent labels."
+        },
+        "receivedAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the mirror received the label."
+        },
+        "signature": {
+          "type": "bytes",
+          "description": "Base64 signature bytes as reported by the labeler; absent when unsigned. Signatures are stored as delivered and are not validated by this service."
+        },
+        "rawLabel": {
+          "type": "bytes",
+          "description": "Base64 of the label's exact CBOR encoding as delivered (source, optional negation or version, timestamp text and unknown fields included); absent for rows stored before this field was introduced."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,130 @@
+// Command labelview mirrors the community labeler relay into SQLite, serves
+// a public read-only HTTP API over the stored labels, and backfills label
+// history from each labeler's own stream beyond the relay's retention window.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"labelview/internal/app"
+	"labelview/internal/origin"
+	"labelview/internal/relay"
+)
+
+func main() {
+	config := app.Config{}
+	var collections string
+	flag.StringVar(&config.RelayURL, "relay-url", envString("LABELVIEW_RELAY_URL", relay.DefaultURL),
+		"community labeler relay base URL")
+	flag.StringVar(&config.DatabasePath, "db", envString("LABELVIEW_DB", app.DefaultDatabasePath),
+		"SQLite database path")
+	flag.StringVar(&config.Addr, "addr", envString("LABELVIEW_ADDR", app.DefaultAddr),
+		"HTTP listen address")
+	flag.Int64Var(&config.BootstrapEvents, "bootstrap-events", envInt64("LABELVIEW_BOOTSTRAP_EVENTS", 0),
+		"maximum events replayed on a fresh database (0 uses the relay default)")
+	flag.BoolVar(&config.BackfillEnabled, "backfill", envBool("LABELVIEW_BACKFILL", true),
+		"backfill label history from each labeler's own stream")
+	flag.IntVar(&config.BackfillWorkers, "backfill-workers", envInt("LABELVIEW_BACKFILL_WORKERS", origin.DefaultWorkers),
+		"concurrent labeler streams for backfill")
+	flag.IntVar(&config.BackfillMaxOrigins, "backfill-max-origins", envInt("LABELVIEW_BACKFILL_MAX_ORIGINS", 0),
+		"backfill at most N discovered labelers in DID order (0 = all)")
+	flag.DurationVar(&config.BackfillIdleTimeout, "backfill-idle",
+		envDuration("LABELVIEW_BACKFILL_IDLE", origin.DefaultIdleTimeout),
+		"how long a quiet labeler stream holds a backfill worker")
+	flag.DurationVar(&config.BackfillVisitTimeout, "backfill-visit",
+		envDuration("LABELVIEW_BACKFILL_VISIT", origin.DefaultVisitTimeout),
+		"maximum time an active labeler stream holds a backfill worker before yielding")
+	flag.DurationVar(&config.BackfillRevisit, "backfill-revisit",
+		envDuration("LABELVIEW_BACKFILL_REVISIT", origin.DefaultRevisitInterval),
+		"how often a quiet labeler stream is revisited")
+	flag.StringVar(&collections, "backfill-collections",
+		envString("LABELVIEW_BACKFILL_COLLECTIONS", app.DefaultBackfillCollections),
+		"comma-separated declaration collections that mark backfill origins")
+	flag.StringVar(&config.DIDResolverURL, "did-resolver",
+		envString("LABELVIEW_DID_RESOLVER", origin.DefaultDIDResolver),
+		"PLC directory base URL serving DID documents at /{did}")
+	flag.Parse()
+	config.BackfillCollections = splitCollections(collections)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := app.Run(ctx, config); err != nil && !errors.Is(err, context.Canceled) {
+		slog.Error("labelview stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func splitCollections(raw string) []string {
+	var result []string
+	for _, collection := range strings.Split(raw, ",") {
+		if collection = strings.TrimSpace(collection); collection != "" {
+			result = append(result, collection)
+		}
+	}
+	return result
+}
+
+// envString returns the named variable or fallback when unset or empty.
+func envString(name, fallback string) string {
+	if value := os.Getenv(name); value != "" {
+		return value
+	}
+	return fallback
+}
+
+// envBool parses the named variable or returns fallback when unset or empty.
+func envBool(name string, fallback bool) bool {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseBool(value)
+	if err != nil {
+		slog.Error("invalid environment variable", "name", name, "value", value)
+		os.Exit(2)
+	}
+	return parsed
+}
+
+// envInt64 parses the named variable or returns fallback when unset or empty.
+func envInt64(name string, fallback int64) int64 {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		slog.Error("invalid environment variable", "name", name, "value", value)
+		os.Exit(2)
+	}
+	return parsed
+}
+
+// envInt parses the named variable or returns fallback when unset or empty.
+func envInt(name string, fallback int) int {
+	return int(envInt64(name, int64(fallback)))
+}
+
+// envDuration parses the named variable or returns fallback when unset or empty.
+func envDuration(name string, fallback time.Duration) time.Duration {
+	value := os.Getenv(name)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(value)
+	if err != nil {
+		slog.Error("invalid environment variable", "name", name, "value", value)
+		os.Exit(2)
+	}
+	return parsed
+}

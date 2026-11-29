@@ -1,0 +1,166 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getOriginBackfill",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "Per-labeler coverage and progress of the historical backfill that consumes each labeler's own com.atproto.label.subscribeLabels stream, beyond the hosted relay's retention window.",
+      "parameters": {
+        "type": "params",
+        "properties": {
+          "origin": {
+            "type": "string",
+            "format": "did",
+            "description": "Return only this origin's status."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum number of origins to return."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Continuation cursor from a previous response; bound to this method."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["origins"],
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Cursor for the next page; absent when all origins have been returned."
+            },
+            "origins": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#originStatus"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest",
+          "description": "The query parameters are malformed."
+        },
+        {
+          "name": "InvalidCursor",
+          "description": "The cursor is not valid for this method."
+        },
+        {
+          "name": "OriginNotFound",
+          "description": "No backfill origin with that DID has been discovered."
+        },
+        {
+          "name": "InternalServerError",
+          "description": "The storage layer is unavailable."
+        }
+      ]
+    },
+    "originStatus": {
+      "type": "object",
+      "description": "One labeler's backfill status. Backfilled labels carry the labeler's own sequence numbers, never relay sequence numbers; completeness of history before the earliest observed sequence is honestly unknowable from outside the origin.",
+      "required": [
+        "did",
+        "status",
+        "cursor",
+        "historyBasis",
+        "labelsApplied",
+        "labelsDuplicated",
+        "rejectedMessages",
+        "attempts"
+      ],
+      "properties": {
+        "did": {
+          "type": "string",
+          "format": "did",
+          "description": "DID of the labeler whose own stream is backfilled."
+        },
+        "status": {
+          "type": "string",
+          "knownValues": ["pending", "active", "quiet", "backoff", "deferred"],
+          "description": "pending: discovered but not yet visited; active: visited, stream still sending when the visit limit elapsed, will resume after older origins; quiet: visited, stream idle, will be revisited; backoff: failing, retrying with exponential backoff; deferred: not scheduled (beyond the configured origin cap)."
+        },
+        "endpoint": {
+          "type": "string",
+          "description": "The subscribeLabels base endpoint in use; absent while unresolved."
+        },
+        "endpointSource": {
+          "type": "string",
+          "knownValues": ["didDocument", "registry"],
+          "description": "Where the endpoint came from: the labeler's own DID document (verified) or the relay's registry hint (fallback)."
+        },
+        "discoverySource": {
+          "type": "string",
+          "knownValues": ["registry", "declaration"],
+          "description": "How the origin was discovered."
+        },
+        "discoveredAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the origin was first discovered."
+        },
+        "cursor": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The origin's own sequence applied through; backfill resumes from here."
+        },
+        "latestSeq": {
+          "type": "integer",
+          "description": "The highest sequence observed from the origin; absent before the first message."
+        },
+        "earliestSeq": {
+          "type": "integer",
+          "description": "The lowest sequence observed from the origin; absent before the first message."
+        },
+        "historyBasis": {
+          "type": "string",
+          "knownValues": ["start", "retained", "unknown"],
+          "description": "start: the origin's stream reached us from its first sequence, as far as observable. retained: the origin started us at a later sequence, so earlier history is unavailable or was compacted. unknown: not yet visited. Completeness before the earliest observed sequence cannot be proven from outside the origin."
+        },
+        "labelsApplied": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Labels stored from this origin's stream."
+        },
+        "labelsDuplicated": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Messages whose labels were already stored from the relay or an earlier replay; they are skipped, not duplicated."
+        },
+        "rejectedMessages": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Deterministically malformed messages skipped with a recorded reason."
+        },
+        "lastEventAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the last message was applied; absent if none."
+        },
+        "lastAttemptAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When the origin was last visited; absent if never."
+        },
+        "attempts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Consecutive failed visits; reset on any successful connection."
+        },
+        "lastError": {
+          "type": "string",
+          "description": "The most recent failure, absent when the last visit succeeded."
+        }
+      }
+    }
+  }
+}
