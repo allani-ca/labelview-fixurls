@@ -150,6 +150,10 @@ func (reader failingReader) ListLabeledRecords(context.Context, store.RecordQuer
 	return nil, nil, reader.err
 }
 
+func (reader failingReader) ListLabeledAccounts(context.Context, store.AccountQuery) ([]store.LabeledAccount, *store.AccountPosition, error) {
+	return nil, nil, reader.err
+}
+
 func (reader failingReader) ListRepoCollections(context.Context, string, bool) ([]store.CollectionCount, error) {
 	return nil, reader.err
 }
@@ -204,5 +208,96 @@ func expectError(t *testing.T, handler http.Handler, method, path string, status
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || response.Code != status || body.Error != code {
 		t.Fatalf("%s %s = %d %s, want %d %s, JSON error = %v", method, path, response.Code, response.Body, status, code, err)
+	}
+}
+
+func TestGetLabeledAccountsEndpoint(t *testing.T) {
+	ctx := t.Context()
+	db, err := store.Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	if err := db.ApplyFrame(ctx, store.Frame{
+		Sequence: 1, ReceivedAt: base,
+		Events: []store.Event{
+			{UpstreamSequence: 1, BatchPosition: 0, LabelerDID: "did:plc:northsky", SubjectURI: "did:plc:a1", Value: "harassment", CreatedAt: base},
+			{UpstreamSequence: 2, BatchPosition: 1, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a1/app.bsky.actor.profile/self", Value: "harassment", Negated: true, CreatedAt: base.Add(time.Minute)},
+			{UpstreamSequence: 3, BatchPosition: 2, LabelerDID: "did:plc:northsky", SubjectURI: "did:plc:a2", Value: "harassment", CreatedAt: base.Add(2 * time.Minute)},
+			{UpstreamSequence: 4, BatchPosition: 3, LabelerDID: "did:plc:northsky", SubjectURI: "did:plc:a2", Value: "harassment", Negated: true, CreatedAt: base.Add(3 * time.Minute)},
+			{UpstreamSequence: 5, BatchPosition: 4, LabelerDID: "did:plc:northsky", SubjectURI: "at://did:plc:a3/app.bsky.feed.post/p1", Value: "harassment", CreatedAt: base.Add(4 * time.Minute)},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler := httpapi.New(db)
+	endpoint := "/xrpc/" + httpapi.GetLabeledAccountsNSID
+
+	// Validation errors.
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=", http.StatusBadRequest, "InvalidRequest")
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=not-a-did&value=harassment", http.StatusBadRequest, "InvalidRequest")
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&activeOnly=maybe", http.StatusBadRequest, "InvalidRequest")
+
+	// Ever labeled, page size 1 -> a2 (removed), then a1 (active); a3 (post only) excluded.
+	res1 := request(handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&limit=1")
+	if res1.Code != http.StatusOK {
+		t.Fatalf("page 1 = %d %s", res1.Code, res1.Body)
+	}
+	var page1 struct {
+		Cursor   string `json:"cursor"`
+		Accounts []struct {
+			DID    string `json:"did"`
+			Status string `json:"status"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(res1.Body.Bytes(), &page1); err != nil {
+		t.Fatal(err)
+	}
+	if len(page1.Accounts) != 1 || page1.Accounts[0].DID != "did:plc:a2" || page1.Accounts[0].Status != "removed" || page1.Cursor == "" {
+		t.Fatalf("page 1 = %+v", page1)
+	}
+
+	// Cursor bound to query scope: changing value or activeOnly or reverse rejects cursor.
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=spam&cursor="+page1.Cursor, http.StatusBadRequest, "InvalidCursor")
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&activeOnly=true&cursor="+page1.Cursor, http.StatusBadRequest, "InvalidCursor")
+	expectXRPCError(t, handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&reverse=true&cursor="+page1.Cursor, http.StatusBadRequest, "InvalidCursor")
+
+	// Page 2 returns a1 (active) with no next cursor.
+	res2 := request(handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&limit=1&cursor="+page1.Cursor)
+	if res2.Code != http.StatusOK {
+		t.Fatalf("page 2 = %d %s", res2.Code, res2.Body)
+	}
+	var page2 struct {
+		Cursor   string `json:"cursor"`
+		Accounts []struct {
+			DID    string `json:"did"`
+			Status string `json:"status"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(res2.Body.Bytes(), &page2); err != nil {
+		t.Fatal(err)
+	}
+	if len(page2.Accounts) != 1 || page2.Accounts[0].DID != "did:plc:a1" || page2.Accounts[0].Status != "active" || page2.Cursor != "" {
+		t.Fatalf("page 2 = %+v", page2)
+	}
+
+	// Active only returns only a1.
+	resAct := request(handler, http.MethodGet, endpoint+"?labeler=did:plc:northsky&value=harassment&activeOnly=true")
+	if resAct.Code != http.StatusOK {
+		t.Fatalf("activeOnly = %d %s", resAct.Code, resAct.Body)
+	}
+	var actPage struct {
+		Accounts []struct {
+			DID    string `json:"did"`
+			Status string `json:"status"`
+		} `json:"accounts"`
+	}
+	if err := json.Unmarshal(resAct.Body.Bytes(), &actPage); err != nil {
+		t.Fatal(err)
+	}
+	if len(actPage.Accounts) != 1 || actPage.Accounts[0].DID != "did:plc:a1" || actPage.Accounts[0].Status != "active" {
+		t.Fatalf("activeOnly = %+v", actPage)
 	}
 }

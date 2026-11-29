@@ -1,0 +1,108 @@
+{
+  "lexicon": 1,
+  "id": "town.aly.labelview.getLabeledAccounts",
+  "defs": {
+    "main": {
+      "type": "query",
+      "description": "List distinct accounts labeled by a given issuer DID with an exact label value, newest activity first by default. Counts labels targeting either the account DID or its Bluesky profile record (at://<did>/app.bsky.actor.profile/self), deduplicated by account DID. Removals and expirations are resolved per target before combining, so removing a profile-record label does not cancel a still-active DID label. Results reflect only events mirrored into this service; relay gaps or incomplete origin backfill can cause missing accounts or stale status until coverage is complete.",
+      "parameters": {
+        "type": "params",
+        "required": ["labeler", "value"],
+        "properties": {
+          "labeler": {
+            "type": "string",
+            "format": "did",
+            "description": "DID of the labeler that issued the label."
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact label value to match."
+          },
+          "activeOnly": {
+            "type": "boolean",
+            "default": false,
+            "description": "When true, return only accounts where the label is currently active (not removed or expired). When false, return all accounts ever labeled with this value by this issuer."
+          },
+          "reverse": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return accounts oldest-activity-first instead of newest-activity-first."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50,
+            "description": "Maximum results per page."
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Opaque continuation cursor bound to this query."
+          }
+        }
+      },
+      "output": {
+        "encoding": "application/json",
+        "schema": {
+          "type": "object",
+          "required": ["accounts"],
+          "properties": {
+            "cursor": {
+              "type": "string",
+              "description": "Opaque cursor for the next page; absent when all matching accounts have been returned."
+            },
+            "accounts": {
+              "type": "array",
+              "items": {
+                "type": "ref",
+                "ref": "#account"
+              }
+            }
+          }
+        }
+      },
+      "errors": [
+        {
+          "name": "InvalidRequest",
+          "description": "The query parameters are malformed."
+        },
+        {
+          "name": "InvalidCursor",
+          "description": "The cursor is not valid for this query."
+        },
+        {
+          "name": "InternalServerError",
+          "description": "The storage layer is unavailable."
+        }
+      ]
+    },
+    "account": {
+      "type": "object",
+      "description": "One distinct account's indexed label summary for a (labeler, value) pair across its DID and app.bsky.actor.profile/self targets.",
+      "required": ["did", "latestActivityAt", "status"],
+      "properties": {
+        "did": {
+          "type": "string",
+          "format": "did",
+          "description": "Account DID."
+        },
+        "latestActivityAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "Creation timestamp of the latest mirrored label event (apply or removal) on the account DID or its profile record."
+        },
+        "status": {
+          "type": "string",
+          "knownValues": ["active", "removed", "expired"],
+          "description": "Current indexed status after resolving removals and expirations per target and combining DID and profile targets."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "datetime",
+          "description": "When an active temporary label expires, or when an expired label elapsed; absent for permanent or removed labels."
+        }
+      }
+    }
+  }
+}

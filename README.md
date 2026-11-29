@@ -18,6 +18,7 @@ All query methods live under `/xrpc/` in the `town.aly.labelview` namespace (Lex
 | Endpoint                                          | Description                                                                                                                   |
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | `GET /xrpc/town.aly.labelview.getSubjectEvents`   | Reverse lookup: all label events for a record AT-URI or account DID (+ profile record), with optional `labeler` & `reverse`   |
+| `GET /xrpc/town.aly.labelview.getLabeledAccounts` | List distinct accounts labeled by an issuer `labeler` DID with an exact `value` (optional `activeOnly` & `reverse`)           |
 | `GET /xrpc/town.aly.labelview.getLabeledRecords`  | List distinct labeled records for a repository `did` (optional `collection`, `includeDeleted`, `reverse`) across all lexicons |
 | `GET /xrpc/town.aly.labelview.getRepoCollections` | Summarize per-collection labeled record counts for a repository `did` (optional `includeDeleted`)                             |
 | `GET /xrpc/town.aly.labelview.getLabelerEvents`   | Paginated label event history for one labeler DID (newest first)                                                              |
@@ -51,6 +52,13 @@ List labeled records for a repository across all collections (or filter by `coll
 ```sh
 curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getLabeledRecords?did=did:plc:ewvi7nxzyoun6zhxrhs64oiz&limit=25"
 curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getLabeledRecords?did=did:plc:ewvi7nxzyoun6zhxrhs64oiz&collection=app.bsky.graph.list"
+```
+
+List distinct accounts labeled by a specific labeler with an exact label value (ever labeled by default, or currently active only):
+
+```sh
+curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getLabeledAccounts?labeler=did:plc:ar7c4by46qjdydhdevvrndac&value=spam&limit=25"
+curl -sS "http://localhost:8080/xrpc/town.aly.labelview.getLabeledAccounts?labeler=did:plc:ar7c4by46qjdydhdevvrndac&value=spam&activeOnly=true"
 ```
 
 Inspect origin backfill progress:

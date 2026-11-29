@@ -67,6 +67,28 @@ Errors: `InvalidRequest` (`400` or `405`), `LabelerNotFound` (`404`), `InternalS
 
 Pass `subject` as a DID or a record AT-URI. A DID includes labels targeting the account itself and its `app.bsky.actor.profile/self` record. A record URI matches exactly. Optionally pass repeatable `labeler` DID parameters to filter results to specific labelers, and `reverse=true` to return events oldest-first instead of newest-first. Accepts `limit` (`1`–`200`, default `50`) and an opaque `cursor` bound to the query parameters. Unknown subjects return an empty array.
 
+### `GET /xrpc/town.aly.labelview.getLabeledAccounts`
+
+Lists distinct accounts labeled by a given issuer DID with an exact label value, ordered by latest activity timestamp (`latestActivityAt`) newest-first by default. Counts labels targeting either the account DID (`did:...`) or its Bluesky profile record (`at://<did>/app.bsky.actor.profile/self`), deduplicated by account DID; labels on other records (such as posts or lists) are excluded. Removals and expirations are resolved per target before combining them, so removing a profile-record label does not cancel a still-active DID label (and vice versa).
+
+Parameters:
+
+- `labeler`: Required issuer DID (`format: did`).
+- `value`: Required non-empty exact label value.
+- `activeOnly`: Optional boolean (default `false`). When `true`, returns only accounts where the label is currently active (not removed and not expired on at least one of the DID or profile targets). When `false`, returns every account ever labeled with `value` by `labeler`.
+- `reverse`: Optional boolean (default `false`). Returns accounts oldest-activity-first instead of newest-activity-first.
+- `limit`: Optional integer from `1` to `200`. Default `50`.
+- `cursor`: Optional opaque continuation cursor bound to `(labeler, value, activeOnly, reverse)`.
+
+Response (`200 OK`):
+
+- `accounts`: Array of account summary objects containing `did`, `latestActivityAt`, `status` (`"active"`, `"removed"`, or `"expired"`), and optional `expiresAt` (present when an active temporary label has a finite expiration or when a label expired; absent for permanent or removed labels). Unknown labelers or unmatched values return an empty array.
+- `cursor`: Present only when another page exists.
+
+Coverage caveats: results are materialized strictly from events stored in SQLite (both relay ingestion and per-labeler origin backfill). If a labeler's origin backfill is incomplete (`getOriginBackfill` status not `quiet`, `historyBasis` not `start`) or the relay mirror has recorded replay gaps (`/healthz` `gapCount > 0`), accounts whose only events fall in the unmirrored window will be omitted, and accounts whose removal or re-application fell in a gap may report stale `status` or `latestActivityAt` until those events are mirrored.
+
+Errors: `InvalidRequest` (`400` or `405`), `InvalidCursor` (`400`), `InternalServerError` (`500`).
+
 ### `GET /xrpc/town.aly.labelview.getLabeledRecords`
 
 Lists distinct labeled records for a repository DID across all AT Protocol lexicons (`at://<did>/<collection>/<rkey>`).

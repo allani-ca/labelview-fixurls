@@ -22,6 +22,7 @@ import (
 var committedMethods = []string{
 	httpapi.GetSubjectEventsNSID,
 	httpapi.GetLabeledRecordsNSID,
+	httpapi.GetLabeledAccountsNSID,
 	httpapi.GetRepoCollectionsNSID,
 	httpapi.GetLabelerNSID,
 	httpapi.GetLabelersNSID,
@@ -34,6 +35,7 @@ var committedMethods = []string{
 var emittedErrors = map[string][]string{
 	httpapi.GetSubjectEventsNSID:   {"InvalidCursor", "InvalidRequest", "InternalServerError"},
 	httpapi.GetLabeledRecordsNSID:  {"InvalidCursor", "InvalidRequest", "InternalServerError"},
+	httpapi.GetLabeledAccountsNSID: {"InvalidCursor", "InvalidRequest", "InternalServerError"},
 	httpapi.GetRepoCollectionsNSID: {"InvalidRequest", "InternalServerError"},
 	httpapi.GetLabelerNSID:         {"InvalidRequest", "LabelerNotFound", "InternalServerError"},
 	httpapi.GetLabelersNSID:        {"InvalidRequest", "InvalidCursor", "InternalServerError"},
@@ -296,6 +298,7 @@ func TestResponsesConformToCommittedLexicons(t *testing.T) {
 	requests := map[string]string{
 		httpapi.GetSubjectEventsNSID:   "/xrpc/" + httpapi.GetSubjectEventsNSID + "?subject=did:plc:subject2",
 		httpapi.GetLabeledRecordsNSID:  "/xrpc/" + httpapi.GetLabeledRecordsNSID + "?did=did:plc:subject",
+		httpapi.GetLabeledAccountsNSID: "/xrpc/" + httpapi.GetLabeledAccountsNSID + "?labeler=" + url.QueryEscape("did:plc:labeler") + "&value=impersonation",
 		httpapi.GetRepoCollectionsNSID: "/xrpc/" + httpapi.GetRepoCollectionsNSID + "?did=did:plc:subject",
 		httpapi.GetLabelerNSID:         "/xrpc/" + httpapi.GetLabelerNSID + "?labeler=" + url.QueryEscape("did:plc:labeler"),
 		httpapi.GetLabelersNSID:        "/xrpc/" + httpapi.GetLabelersNSID + "?limit=50",
