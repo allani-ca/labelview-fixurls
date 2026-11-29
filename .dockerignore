@@ -5,5 +5,10 @@
 !cmd/**
 !internal/
 !internal/**
+internal/httpapi/ui/assets
 !lexicon/
 !lexicon/**
+!web/
+!web/**
+web/node_modules
+web/dist
