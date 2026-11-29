@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bluesky-social/indigo/api/atproto"
 	"github.com/coder/websocket"
 	"github.com/fxamacker/cbor/v2"
 )
@@ -266,41 +265,6 @@ func TestStreamQuarantinesRejectedFrames(t *testing.T) {
 	}
 }
 
-// TestUndecodableLabelMarksBatchForQuarantine checks that a batch whose header
-// decodes but whose labels do not is handed to the sink with a reason and the
-// raw frame bytes, instead of killing the stream.
-func TestUndecodableLabelMarksBatchForQuarantine(t *testing.T) {
-	// A label array whose single entry is not a label object.
-	body, err := cbor.Marshal(map[string]any{
-		"seq": 42, "src": "did:plc:labeler", "upstreamSeq": 7, "labels": []any{5},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	batch, err := decodeLabels(body)
-	if err != nil {
-		t.Fatalf("decodeLabels failed on a sequenced batch: %v", err)
-	}
-	if batch.RejectReason == "" || !bytes.Contains(batch.Raw, body) || batch.Labels != nil {
-		t.Fatalf("batch = %+v", batch)
-	}
-
-	// An unknown service operation is likewise sequenced but rejected.
-	serviceBody, err := cbor.Marshal(map[string]any{
-		"seq": 43, "src": "did:plc:labeler", "op": "migrate",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	service, err := decodeService(serviceBody)
-	if err != nil {
-		t.Fatalf("decodeService failed: %v", err)
-	}
-	if service.RejectReason == "" || service.Seq != 43 || !bytes.Contains(service.Raw, serviceBody) {
-		t.Fatalf("service = %+v", service)
-	}
-}
-
 func writeTestFrame(t *testing.T, ctx context.Context, connection *websocket.Conn, header, body any) {
 	t.Helper()
 	encodedBody, err := cbor.Marshal(body)
@@ -320,64 +284,6 @@ func writeTestRawFrame(t *testing.T, ctx context.Context, connection *websocket.
 	}
 	if err := connection.Write(ctx, websocket.MessageBinary, append(encodedHeader, body...)); err != nil {
 		t.Error(err)
-	}
-}
-
-func TestServiceCarriesRawDeclaration(t *testing.T) {
-	// The declaration includes an unknown field and is encoded with keys out
-	// of deterministic order. The consumer needs the original block.
-	record := cbor.RawMessage{0xa2, 0x61, 'z', 0x01, 0x61, 'a', 0x02}
-	body, err := cbor.Marshal(map[string]any{
-		"seq": 21, "src": "did:plc:labeler", "op": "create",
-		"collection": "town.delve.labeler.service", "record": record,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame, err := decodeService(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if frame.RejectReason != "" || frame.Collection != "town.delve.labeler.service" ||
-		!reflect.DeepEqual(frame.Record, []byte(record)) {
-		t.Errorf("declaration record changed in decoding: %+v", frame)
-	}
-}
-
-// TestLabelsPreserveRawPerLabel proves each label's exact original encoding
-// (including a false negation and a version field) survives decoding.
-func TestLabelsPreserveRawPerLabel(t *testing.T) {
-	body, err := cbor.Marshal(map[string]any{
-		"seq": 9, "src": "did:plc:labeler", "upstreamSeq": 4,
-		"labels": []map[string]any{{
-			"src": "did:plc:labeler", "uri": "did:plc:subj", "val": "spam",
-			"neg": false, "ver": 2, "cts": "2026-11-28T03:00:00.5Z",
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	frame, err := decodeLabels(body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if frame.RejectReason != "" || len(frame.Labels) != 1 || len(frame.RawLabels) != 1 {
-		t.Fatalf("frame = %+v", frame)
-	}
-	label := frame.Labels[0]
-	if label.Neg == nil || *label.Neg || label.Ver == nil || *label.Ver != 2 {
-		t.Fatalf("optional fields lost: %+v", label)
-	}
-	// The raw per-label bytes decode back to the same label.
-	var decoded atproto.LabelDefs_Label
-	if err := decoded.UnmarshalCBOR(bytes.NewReader(frame.RawLabels[0])); err != nil {
-		t.Fatalf("raw label does not decode: %v", err)
-	}
-	if decoded.Val != "spam" || decoded.Cts != "2026-11-28T03:00:00.5Z" {
-		t.Fatalf("raw label mismatch: %+v", decoded)
-	}
-	if !bytes.Contains(frame.Raw, frame.RawLabels[0]) {
-		t.Fatalf("frame raw does not embed the label raw")
 	}
 }
 

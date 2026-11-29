@@ -12,7 +12,7 @@
         root = ../.;
         fileset = pkgs.lib.fileset.unions [../go.mod ../go.sum ../cmd ../internal ../lexicon];
       };
-      vendorHash = "sha256-AetSJXkZlxvt46Tdabj3ZUr646EXNiWuRUoAEEmdk5o=";
+      vendorHash = "sha256-AoxxQy4uiseCE5R0iK2n66mDfRVgIASc4AVGmS2H87c=";
       env.CGO_ENABLED = 0;
       subPackages = ["cmd/labelview"];
       checkPhase = ''
@@ -20,7 +20,12 @@
         go test ./...
         runHook postCheck
       '';
-      meta.mainProgram = "labelview";
+      meta = {
+        description = "Lightweight AT Protocol mini-AppView and SQLite index for labels";
+        homepage = "https://github.com/alyraffauf/labelview";
+        license = pkgs.lib.licenses.mit;
+        mainProgram = "labelview";
+      };
     };
     packages.default = config.packages.labelview;
     checks.labelview = config.packages.labelview;

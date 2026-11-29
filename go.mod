@@ -8,6 +8,7 @@ require (
 	github.com/fxamacker/cbor/v2 v2.9.0
 	github.com/pressly/goose/v3 v3.30.2
 	modernc.org/sqlite v1.63.0
+	pgregory.net/rapid v1.3.0
 )
 
 require (

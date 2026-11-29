@@ -5,9 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	lexutil "github.com/bluesky-social/indigo/lex/util"
 	"io"
-
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	lexutil "github.com/bluesky-social/indigo/lex/util"
 	"github.com/coder/websocket"
 	"github.com/fxamacker/cbor/v2"
 

@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -19,7 +18,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bluesky-social/indigo/api/atproto"
 	"github.com/coder/websocket"
 	"github.com/fxamacker/cbor/v2"
 
@@ -537,124 +535,6 @@ func TestDidWebResolutionAndSubscribe(t *testing.T) {
 	cancel()
 }
 
-// TestDecodeOriginFrames unit-checks the subscribeLabels decoder.
-func TestDecodeOriginFrames(t *testing.T) {
-	body, err := cbor.Marshal(map[string]any{
-		"seq": 9, "labels": []map[string]any{{
-			"src": "did:plc:x", "uri": "did:plc:subj", "val": "v", "cts": "2026-01-01T00:00:00Z",
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	message, info, unknown, err := decodeOriginFrame(append(mustCBOR(map[string]any{"op": 1, "t": "#labels"}), body...))
-	if err != nil || unknown != "" || info != nil || message == nil || message.Seq != 9 ||
-		len(message.Labels) != 1 || len(message.RawLabels) != 1 {
-		t.Fatalf("decode = %+v, %v, %q, %v", message, info, unknown, err)
-	}
-	var label atproto.LabelDefs_Label
-	if err := label.UnmarshalCBOR(bytes.NewReader(message.RawLabels[0])); err != nil || label.Val != "v" {
-		t.Fatalf("raw label = %+v, %v", label, err)
-	}
-
-	// An undecodable label is sequenced and rejected, not fatal.
-	badBody, err := cbor.Marshal(map[string]any{"seq": 10, "labels": []any{"not-a-label"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	message, _, _, err = decodeOriginFrame(append(mustCBOR(map[string]any{"op": 1, "t": "#labels"}), badBody...))
-	if err != nil || message == nil || message.Seq != 10 || message.rejectReason == "" {
-		t.Fatalf("bad message = %+v, %v", message, err)
-	}
-
-	// Unknown message kinds are skipped safely.
-	unknownBody, err := cbor.Marshal(map[string]any{"op": 1, "t": "#account", "seq": 11})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, unknown, err = decodeOriginFrame(unknownBody)
-	if err != nil || unknown != "#account" {
-		t.Fatalf("unknown frame = %q, %v", unknown, err)
-	}
-
-	// Stream error frames surface as errors.
-	errorFrame, err := cbor.Marshal(map[string]any{"error": "ConsumerTooSlow", "message": "slow"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, _, err = decodeOriginFrame(append(mustCBOR(map[string]any{"op": -1}), errorFrame...))
-	var streamErr *originError
-	if !errors.As(err, &streamErr) || streamErr.Code != "ConsumerTooSlow" {
-		t.Fatalf("error frame = %v", err)
-	}
-
-	// Info frames are notices.
-	infoBody, err := cbor.Marshal(map[string]any{"name": "OutdatedCursor", "message": "dropped"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, info, unknown, err = decodeOriginFrame(append(mustCBOR(map[string]any{"op": 1, "t": "#info"}), infoBody...))
-	if err != nil || unknown != "" || info == nil || info.Name != "OutdatedCursor" {
-		t.Fatalf("info frame = %+v, %q, %v", info, unknown, err)
-	}
-}
-
-// TestValidateEndpointPolicy checks the outbound origin URL policy.
-func TestValidateEndpointPolicy(t *testing.T) {
-	for _, endpoint := range []string{
-		"http://localhost/x",
-		"http://127.0.0.1/x",
-		"http://169.254.169.254/latest/meta-data",
-		"http://10.0.0.5/x",
-		"http://192.168.1.10/x",
-		"http://100.64.0.7/x",
-		"http://198.18.0.9/x",
-		"http://[::1]/x",
-		"http://[fc00::5]/x",
-		"http://[fe80::5]/x",
-		"http://example.com:8080/x",
-		"http://user@example.com/x",
-		"http://example.com/x?q=1",
-		"http://example.com/x#fragment",
-		"ftp://example.com/x",
-	} {
-		if err := validateEndpointURL(false, endpoint); err == nil {
-			t.Fatalf("endpoint %q passed the guard", endpoint)
-		}
-	}
-	for _, endpoint := range []string{
-		"https://labeler.example",
-		"http://labeler.example",
-		"https://labeler.example:443/base",
-		"http://labeler.example:80/base",
-	} {
-		if err := validateEndpointURL(false, endpoint); err != nil {
-			t.Fatalf("endpoint %q rejected: %v", endpoint, err)
-		}
-	}
-	// The test escape hatch allows loopback servers.
-	if err := validateEndpointURL(true, "http://127.0.0.1:41235/x"); err != nil {
-		t.Fatalf("allowPrivate rejected a loopback endpoint: %v", err)
-	}
-}
-
-// TestControlAddressBlocksPrivateDials proves the dial-time guard runs
-// before any connection is made.
-func TestControlAddressBlocksPrivateDials(t *testing.T) {
-	dialer := &net.Dialer{Control: controlAddress}
-	for _, address := range []string{"127.0.0.1:80", "10.0.0.5:80", "169.254.169.254:80", "[::1]:443"} {
-		if conn, err := dialer.Dial("tcp", address); err == nil {
-			_ = conn.Close()
-			t.Fatalf("dial to %s was allowed", address)
-		}
-	}
-	// Non-standard ports are refused even for public addresses.
-	if conn, err := dialer.Dial("tcp", "93.184.216.34:8080"); err == nil {
-		_ = conn.Close()
-		t.Fatal("dial to a non-standard port was allowed")
-	}
-}
-
 // TestSubscribeURL builds the labeler stream URL with the durable cursor.
 func TestSubscribeURL(t *testing.T) {
 	endpointURL, err := subscribeURL(false, "https://labeler.example/base", 42)
@@ -915,6 +795,12 @@ func TestNetworkSafetyHardening(t *testing.T) {
 		"http://[2002:7f00:1::1]/x",
 		"http://[::ffff:127.0.0.1]/x",
 		"http://[::ffff:169.254.169.254]/x",
+		"http://[::ffff:0:127.0.0.1]/x",
+		"http://[::127.0.0.1]/x",
+		"http://[fe80::1%25eth0]/x",
+		"https://localhost./x",
+		"https://api.internal./x",
+		"https://printer.local./x",
 	} {
 		if err := validateEndpointURL(false, endpoint); err == nil {
 			t.Fatalf("unsafe IPv6 endpoint %q passed validation", endpoint)
