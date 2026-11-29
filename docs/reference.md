@@ -128,7 +128,9 @@ Response fields (`200 OK`):
 
 ### SQLite configuration
 
-`store.Open` opens a single serialized connection (`SetMaxOpenConns(1)`), enables `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, and `PRAGMA temp_store = MEMORY`, and applies embedded Goose migrations in `internal/store/migrations/`.
+`store.OpenWithOptions` opens a single serialized connection (`SetMaxOpenConns(1)`), enables `PRAGMA busy_timeout = 5000`, `PRAGMA journal_mode = WAL`, `PRAGMA synchronous = NORMAL`, `PRAGMA temp_store = MEMORY`, `PRAGMA cache_size = -<sqlite-cache-mb*1024>`, `PRAGMA journal_size_limit = 67108864`, `PRAGMA wal_autocheckpoint = 4000`, and `PRAGMA mmap_size = 268435456`, and applies embedded Goose migrations in `internal/store/migrations/`.
+
+Migration 5 interns labeler DIDs into `labeler_ids`, replaces the multi-column canonical text index with a 16-byte SHA-256 `canonical_hash` unique BLOB index, and stores trimmed `created_key` / `labeled_posts.created_at` values (no trailing fractional zeros or `Z`) while preserving exact lexicographic chronological order. Setting `-store-raw-cbor=false` omits `label_events.raw_cbor` on new writes to reduce database size.
 
 ### Relay mirror
 
@@ -143,8 +145,9 @@ Response fields (`200 OK`):
 
 ### Origin backfill
 
-- **Deduplication.** `label_events` enforces a canonical unique index on `(labeler_did, subject_uri, subject_cid, value, negated, created_at, expires_at)`. Labels arriving from both the relay and an origin collapse to one row. Backfilled rows keep `sequence = NULL` and `via = 1`.
-- **Signatures.** `labelview` stores label signatures and raw CBOR bytes verbatim and does not cryptographically verify signatures. Both relay and origin ingest require each label's `src` field to match the carrying stream's DID.
+- **Deduplication.** `label_events` enforces a unique 16-byte `canonical_hash` computed over `(labeler_did, subject_uri, subject_cid, value, negated, created_at, expires_at)`. Labels arriving from both the relay and an origin collapse to one row. Backfilled rows keep `sequence = NULL` and `via = 1`.
+- **Batched commits.** Origin stream messages are buffered per worker and committed atomically in one SQLite transaction every 250 frames, 1,000 events, or 250 ms (and before yielding or disconnecting).
+- **Signatures.** `labelview` stores label signatures and (when `-store-raw-cbor=true`) raw CBOR bytes verbatim and does not cryptographically verify signatures. Both relay and origin ingest require each label's `src` field to match the carrying stream's DID.
 - **Scheduling and fairness.** Eligible origins (all discovered origins, or the first `-backfill-max-origins` in DID order) are dispatched least-recently-attempted first across `-backfill-workers` workers. Quiet streams release after `-backfill-idle` as `quiet` and revisit after `-backfill-revisit`. Active nonstop streams yield after `-backfill-visit` as `active` and resume after older due origins. Failing origins back off exponentially from 30 seconds to 1 hour.
 - **Endpoint provenance.** For each origin, the engine resolves the labeler's `AtprotoLabeler` service endpoint (`endpointSource: "didDocument"`). When `-slingshot-url` is configured, both `did:plc` and `did:web` origins are resolved via Slingshot's `GET /xrpc/com.bad-example.identity.resolveService?did=<did>&id=%23atproto_labeler&type=AtprotoLabeler` endpoint. Otherwise, `did:plc` documents are fetched via `-did-resolver` and `did:web` documents via `https://<host>/.well-known/did.json` with `document.id` checked against the DID. Verified endpoints stay cached until the origin enters `backoff`, when the engine re-resolves so migrated labelers recover. If DID resolution fails transiently, the engine falls back to the relay registry hint (`endpointSource: "registry"`), normalizing bare hostnames (such as `mod.bsky.app`) to `https://`. If an authoritative DID document resolves cleanly without an `AtprotoLabeler` service or with a blocked endpoint, the engine does not fall back to the registry hint.
 
@@ -154,8 +157,8 @@ All origin connections (`did:web` fetches and `subscribeLabels` WebSockets) pass
 
 - Schemes must be `http` or `https` (`ws` or `wss` for WebSockets) with no credentials, query string, or fragment on base endpoints.
 - Ports are restricted to `80` and `443`.
-- Non-public hostnames (`localhost`, `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`) are rejected before DNS resolution.
-- Resolved IP addresses must be global unicast TCP addresses outside blocked ranges: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`, `64:ff9b::/96`, `64:ff9b:1::/48`, `100::/64`, `2001::/32`, `2001:2::/48`, `2001:db8::/32`, `2002::/16`, `fc00::/7`, `fe80::/10`, and `ff00::/8`, including IPv4-mapped IPv6 forms.
+- Non-public hostnames (`localhost`, `*.localhost`, `*.local`, `*.internal`, `*.home.arpa`, including trailing-dot FQDNs) and zoned IPv6 literals are rejected before DNS resolution.
+- Resolved IP addresses must be global unicast TCP addresses outside blocked ranges: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4`, `::/128`, `::1/128`, `::/96`, `::ffff:0:0:0/96`, `64:ff9b::/96`, `64:ff9b:1::/48`, `100::/64`, `2001::/32`, `2001:2::/48`, `2001:db8::/32`, `2002::/16`, `fc00::/7`, `fe80::/10`, and `ff00::/8`, including IPv4-mapped IPv6 forms.
 - The operator-configured `-did-resolver` and `-slingshot-url` URLs are not IP-guarded so private PLC directory mirrors and cluster-local Slingshot services work. Resolved labeler endpoints still pass the full outbound guard.
 
 ## Operational limits

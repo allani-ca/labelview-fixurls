@@ -6,7 +6,7 @@ This guide covers deploying `labelview`, preparing storage, monitoring ingest an
 
 The workflow in `.github/workflows/oci.yml` builds the image from `Dockerfile` on `ubuntu-latest` (`linux/amd64`) and runs `CGO_ENABLED=0 go test ./...` during the build stage.
 
-Image names follow `ghcr.io/<owner>/<repo>`, lowercased by `docker/metadata-action`. The workflow pushes images only on these events:
+Image names follow `ghcr.io/alyraffauf/labelview`, lowercased by `docker/metadata-action`. The workflow pushes images only on these events:
 
 - Pushes to the repository's default branch publish `:latest` and `:sha-<shortsha>`.
 - Pushes of Git tags matching `v*` publish `:<tag>` (for example `:v0.1.0`) and `:sha-<shortsha>`.
@@ -37,7 +37,7 @@ docker run -d \
 	--restart unless-stopped \
 	-p 8080:8080 \
 	-v /srv/labelview/data:/data \
-	ghcr.io/<owner>/<repo>:v0.1.0
+	ghcr.io/alyraffauf/labelview:latest
 ```
 
 In Kubernetes, set `securityContext.fsGroup: 65532` on the pod and `runAsUser: 65532`, `runAsGroup: 65532`, and `runAsNonRoot: true` on the container. Do not mount two replicas against the same SQLite file. `labelview` opens one serialized connection per process and assumes exclusive ownership of the database file.
@@ -58,9 +58,9 @@ Heavy labelers with millions of historical labels cannot starve quieter labelers
 
 ## Backfill existing labeled posts
 
-On upgrade, migration 4 indexes the stored label subjects and queues each distinct DID-addressed post URI already present in SQLite. Allow startup time and disk space for the new SQLite indexes. Account history becomes available when migration finishes. The post listing fills as the worker retrieves creation times and CIDs from Slingshot. It runs up to four record lookups concurrently. Each lookup persists its result and next attempt, so service restarts resume the queue.
+On upgrade, migration 4 indexes the stored label subjects and queues each distinct DID-addressed post URI already present in SQLite. Allow startup time and disk space for the new SQLite indexes. Account history becomes available when migration finishes. The post listing fills as the worker retrieves creation times and CIDs from Slingshot. It runs up to `-post-workers` (default `8`) record lookups concurrently and persists each batch (`2 × -post-workers`) in one SQLite transaction, so service restarts resume the queue.
 
-New labels enqueue new posts automatically. Successful lookups and confirmed missing records become eligible for another visit after 24 hours. Transient failures preserve the previous metadata and retry after ten minutes.
+New labels enqueue new posts automatically. Successful lookups and confirmed missing, deleted, deactivated, or taken-down records/repos become eligible for another visit after 24 hours. Transient failures preserve the previous metadata and retry after ten minutes.
 
 To refresh post metadata early, run this command against the deployment database. It prints the number of posts queued and exits. The running service processes them.
 
