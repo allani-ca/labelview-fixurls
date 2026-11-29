@@ -46,6 +46,9 @@ const (
 	slingshotResolveServicePath = "/xrpc/com.bad-example.identity.resolveService"
 	atProtoLabelerServiceID     = "#atproto_labeler"
 	atProtoLabelerType          = "AtprotoLabeler"
+	originBatchMaxFrames        = 250
+	originBatchMaxEvents        = 1000
+	originBatchFlushDelay       = 250 * time.Millisecond
 )
 
 type Config struct {
@@ -421,13 +424,62 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 	visitCtx, cancelVisit := context.WithTimeout(ctx, engine.config.VisitTimeout)
 	defer cancelVisit()
 	receivedAny := false
+
+	var pending []store.OriginFrame
+	pendingEvents := 0
+	var firstPendingAt time.Time
+	lastActivityAt := time.Now()
+	flush := func() error {
+		if len(pending) == 0 {
+			return nil
+		}
+		batch := pending
+		pending = nil
+		pendingEvents = 0
+		firstPendingAt = time.Time{}
+		applied, duplicated, err := engine.store.ApplyOriginFrames(ctx, batch)
+		if err != nil {
+			return err
+		}
+		if applied > 0 {
+			engine.logger.DebugContext(ctx, "backfilled origin labels",
+				"did", origin.DID, "frames", len(batch), "applied", applied, "duplicated", duplicated)
+		}
+		return nil
+	}
+
 	for visitCtx.Err() == nil {
-		readContext, cancelRead := context.WithTimeout(visitCtx, engine.config.IdleTimeout)
+		now := time.Now()
+		wait := engine.config.IdleTimeout - now.Sub(lastActivityAt)
+		if wait <= 0 {
+			if err := flush(); err != nil {
+				return fail(fmt.Errorf("flush origin batch: %v", err)), nil
+			}
+			return outcome, nil
+		}
+		flushing := false
+		if len(pending) > 0 {
+			untilFlush := originBatchFlushDelay - now.Sub(firstPendingAt)
+			if untilFlush <= 0 {
+				if err := flush(); err != nil {
+					return fail(fmt.Errorf("flush origin batch: %v", err)), nil
+				}
+				continue
+			}
+			if untilFlush < wait {
+				wait = untilFlush
+				flushing = true
+			}
+		}
+		readContext, cancelRead := context.WithTimeout(visitCtx, wait)
 		kind, data, err := connection.Read(readContext)
 		cancelRead()
 		if err != nil {
 			if ctx.Err() != nil {
 				return outcome, nil
+			}
+			if flushErr := flush(); flushErr != nil {
+				return fail(fmt.Errorf("flush origin batch: %v", flushErr)), nil
 			}
 			if visitCtx.Err() != nil {
 				if receivedAny {
@@ -436,15 +488,25 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 				return outcome, nil // active stream: yield the worker for fairness
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
+				if flushing {
+					continue
+				}
 				return outcome, nil // quiet origin: release the worker
 			}
 			return fail(fmt.Errorf("stream from %s: %v", redactURL(endpointURL), err)), nil
 		}
+		lastActivityAt = time.Now()
 		if kind != websocketBinary {
+			if flushErr := flush(); flushErr != nil {
+				return fail(fmt.Errorf("flush origin batch: %v", flushErr)), nil
+			}
 			return fail(errors.New("expected binary WebSocket messages")), nil
 		}
 		message, info, unknown, err := decodeOriginFrame(data)
 		if err != nil {
+			if flushErr := flush(); flushErr != nil {
+				return fail(fmt.Errorf("flush origin batch: %v", flushErr)), nil
+			}
 			// The frame cannot even be identified, so it cannot be skipped
 			// safely: disconnect and resume from the durable cursor.
 			return fail(err), nil
@@ -469,17 +531,29 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 		if message.Seq <= cursor {
 			continue
 		}
-		receivedAt := time.Now()
+		receivedAt := lastActivityAt
+		enqueue := func(frame store.OriginFrame) error {
+			if len(pending) == 0 {
+				firstPendingAt = receivedAt
+			}
+			pending = append(pending, frame)
+			pendingEvents += len(frame.Events)
+			cursor = frame.Seq
+			if len(pending) >= originBatchMaxFrames || pendingEvents >= originBatchMaxEvents ||
+				time.Since(firstPendingAt) >= originBatchFlushDelay {
+				return flush()
+			}
+			return nil
+		}
 		if reason := message.rejectReason; reason != "" || len(message.Labels) == 0 {
 			if len(message.Labels) == 0 && reason == "" {
 				reason = "MissingRequiredField: origin message carries no labels"
 			}
-			if _, _, err := engine.store.ApplyOriginFrame(ctx, store.OriginFrame{
+			if err := enqueue(store.OriginFrame{
 				DID: origin.DID, Seq: message.Seq, ReceivedAt: receivedAt, RejectedReason: reason,
 			}); err != nil {
 				return fail(fmt.Errorf("reject origin message %d: %v", message.Seq, err)), nil
 			}
-			cursor = message.Seq
 			continue
 		}
 		events := make([]store.Event, len(message.Labels))
@@ -493,34 +567,32 @@ func (engine *Engine) consume(ctx context.Context, origin store.Origin) (store.O
 			events[position] = event
 		}
 		if reason != "" {
-			if _, _, err := engine.store.ApplyOriginFrame(ctx, store.OriginFrame{
-				DID: origin.DID, Seq: message.Seq, ReceivedAt: receivedAt, RejectedReason: reason,
-			}); err != nil {
-				return fail(fmt.Errorf("reject origin message %d: %v", message.Seq, err)), nil
-			}
-			cursor = message.Seq
 			rejectedThisVisit++
 			lastRejectReason = reason
 			if rejectedThisVisit == 1 {
 				engine.logger.WarnContext(ctx, "skipped malformed origin message",
 					"did", origin.DID, "seq", message.Seq, "reason", reason)
 			}
+			if err := enqueue(store.OriginFrame{
+				DID: origin.DID, Seq: message.Seq, ReceivedAt: receivedAt, RejectedReason: reason,
+			}); err != nil {
+				return fail(fmt.Errorf("reject origin message %d: %v", message.Seq, err)), nil
+			}
 			continue
 		}
-		applied, duplicated, err := engine.store.ApplyOriginFrame(ctx, store.OriginFrame{
+		if err := enqueue(store.OriginFrame{
 			DID: origin.DID, Seq: message.Seq, Events: events, ReceivedAt: receivedAt,
-		})
-		if err != nil {
+		}); err != nil {
 			return fail(fmt.Errorf("apply origin message %d: %v", message.Seq, err)), nil
 		}
-		cursor = message.Seq
-		if applied > 0 {
-			engine.logger.DebugContext(ctx, "backfilled origin labels",
-				"did", origin.DID, "seq", message.Seq, "applied", applied, "duplicated", duplicated)
-		}
 	}
-	if ctx.Err() == nil && visitCtx.Err() != nil && receivedAny {
-		outcome.Status = store.OriginActive
+	if ctx.Err() == nil {
+		if err := flush(); err != nil {
+			return fail(fmt.Errorf("flush origin batch: %v", err)), nil
+		}
+		if visitCtx.Err() != nil && receivedAny {
+			outcome.Status = store.OriginActive
+		}
 	}
 	return outcome, nil
 }

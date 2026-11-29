@@ -71,14 +71,29 @@ func (s *Store) UpsertDeclaredOrigins(ctx context.Context, dids []string) error 
 // relay or an earlier replay), and updates coverage counters. A message whose
 // sequence is not ahead of the durable cursor is a replay and is skipped.
 func (s *Store) ApplyOriginFrame(ctx context.Context, frame OriginFrame) (applied int64, duplicated int64, err error) {
-	if frame.DID == "" {
-		return 0, 0, errors.New("origin DID is required")
+	return s.ApplyOriginFrames(ctx, []OriginFrame{frame})
+}
+
+// ApplyOriginFrames atomically applies a batch of frames from a single origin
+// in one SQLite transaction, advancing the cursor and coverage counters once.
+func (s *Store) ApplyOriginFrames(ctx context.Context, frames []OriginFrame) (applied int64, duplicated int64, err error) {
+	if len(frames) == 0 {
+		return 0, 0, nil
 	}
-	if frame.Seq <= 0 {
-		return 0, 0, errors.New("origin sequence must be positive")
-	}
-	if frame.RejectedReason == "" && len(frame.Events) == 0 {
-		return 0, 0, errors.New("origin frame carries no labels")
+	did := frames[0].DID
+	for _, frame := range frames {
+		if frame.DID == "" {
+			return 0, 0, errors.New("origin DID is required")
+		}
+		if frame.DID != did {
+			return 0, 0, fmt.Errorf("origin batch mixes DIDs %q and %q", did, frame.DID)
+		}
+		if frame.Seq <= 0 {
+			return 0, 0, errors.New("origin sequence must be positive")
+		}
+		if frame.RejectedReason == "" && len(frame.Events) == 0 {
+			return 0, 0, errors.New("origin frame carries no labels")
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -87,82 +102,97 @@ func (s *Store) ApplyOriginFrame(ctx context.Context, frame OriginFrame) (applie
 	}
 	defer tx.Rollback()
 
-	result, err := tx.ExecContext(ctx, `
-		UPDATE origins SET cursor = ?, earliest_seq = coalesce(earliest_seq, ?), updated_at = ?
-		WHERE did = ? AND cursor < ?`,
-		frame.Seq, frame.Seq, encodeTime(frame.ReceivedAt), frame.DID, frame.Seq)
-	if err != nil {
-		return 0, 0, fmt.Errorf("advance origin cursor: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
+	var cursor int64
+	if err := tx.QueryRowContext(ctx, "SELECT cursor FROM origins WHERE did = ?", did).Scan(&cursor); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, 0, fmt.Errorf("unknown origin %q", did)
+		}
 		return 0, 0, err
 	}
-	if affected == 0 {
-		// Distinguish a replay (sequence already claimed) from an unknown
-		// origin: the latter must never be silently skipped.
-		var cursor int64
-		err := tx.QueryRowContext(ctx, "SELECT cursor FROM origins WHERE did = ?", frame.DID).Scan(&cursor)
-		if errors.Is(err, sql.ErrNoRows) {
-			return 0, 0, fmt.Errorf("unknown origin %q", frame.DID)
-		}
-		if err != nil {
-			return 0, 0, err
-		}
-		return 0, 0, nil
+
+	insertStmt, err := tx.PrepareContext(ctx, `
+		INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_id,
+			subject_uri, subject_cid, value, negated, created_at, created_key, expires_at,
+			received_at, signature, raw_cbor, via, canonical_hash)
+		VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT DO NOTHING`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("prepare origin label insert: %w", err)
 	}
+	defer insertStmt.Close()
 
 	pendingLabelers := make(map[string]int64)
-	for position, event := range frame.Events {
-		var expiresAt string
-		if event.ExpiresAt != nil {
-			expiresAt = encodeTime(*event.ExpiresAt)
+	var earliestSeq, latestSeq, rejected int64
+	var lastEventAt, lastError string
+	advanced := false
+
+	for _, frame := range frames {
+		if frame.Seq <= cursor {
+			continue
 		}
-		createdAt := encodeTime(event.CreatedAt)
-		createdKey := event.CreatedKey
-		if createdKey == "" {
-			createdKey = creationKeyFromTime(event.CreatedAt)
-		} else {
-			createdKey = NormalizeCreationKey(createdKey)
+		if !advanced {
+			earliestSeq = frame.Seq
+			advanced = true
 		}
-		labelerID, err := s.ensureLabelerID(ctx, tx, event.LabelerDID, pendingLabelers)
-		if err != nil {
-			return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
-				position, frame.Seq, err)
+		cursor = frame.Seq
+		latestSeq = frame.Seq
+		receivedAt := encodeTime(frame.ReceivedAt)
+		lastEventAt = receivedAt
+		lastError = frame.RejectedReason
+		rejected += rejectedCount(frame)
+
+		for position, event := range frame.Events {
+			var expiresAt string
+			if event.ExpiresAt != nil {
+				expiresAt = encodeTime(*event.ExpiresAt)
+			}
+			createdAt := encodeTime(event.CreatedAt)
+			createdKey := event.CreatedKey
+			if createdKey == "" {
+				createdKey = creationKeyFromTime(event.CreatedAt)
+			} else {
+				createdKey = NormalizeCreationKey(createdKey)
+			}
+			labelerID, err := s.ensureLabelerID(ctx, tx, event.LabelerDID, pendingLabelers)
+			if err != nil {
+				return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
+					position, frame.Seq, err)
+			}
+			var rawCBOR []byte
+			if s.storeRawCBOR {
+				rawCBOR = event.RawCBOR
+			}
+			hash := canonicalHash(event.LabelerDID, event.SubjectURI, event.SubjectCID,
+				event.Value, event.Negated, createdAt, expiresAt)
+			insert, err := insertStmt.ExecContext(ctx,
+				event.UpstreamSequence, position, labelerID,
+				event.SubjectURI, event.SubjectCID, event.Value, event.Negated,
+				createdAt, createdKey, expiresAt,
+				receivedAt, event.Signature, rawCBOR, ViaOrigin, hash)
+			if err != nil {
+				return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
+					position, frame.Seq, err)
+			}
+			rows, err := insert.RowsAffected()
+			if err != nil {
+				return 0, 0, err
+			}
+			if rows == 1 {
+				applied++
+			} else {
+				duplicated++
+			}
 		}
-		var rawCBOR []byte
-		if s.storeRawCBOR {
-			rawCBOR = event.RawCBOR
-		}
-		hash := canonicalHash(event.LabelerDID, event.SubjectURI, event.SubjectCID,
-			event.Value, event.Negated, createdAt, expiresAt)
-		insert, err := tx.ExecContext(ctx, `
-			INSERT INTO label_events (sequence, upstream_sequence, batch_position, labeler_id,
-				subject_uri, subject_cid, value, negated, created_at, created_key, expires_at,
-				received_at, signature, raw_cbor, via, canonical_hash)
-			VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			ON CONFLICT DO NOTHING`,
-			event.UpstreamSequence, position, labelerID,
-			event.SubjectURI, event.SubjectCID, event.Value, event.Negated,
-			createdAt, createdKey, expiresAt,
-			encodeTime(frame.ReceivedAt), event.Signature, rawCBOR, ViaOrigin, hash)
-		if err != nil {
-			return 0, 0, fmt.Errorf("insert backfilled label at position %d in origin frame %d: %w",
-				position, frame.Seq, err)
-		}
-		rows, err := insert.RowsAffected()
-		if err != nil {
-			return 0, 0, err
-		}
-		if rows == 1 {
-			applied++
-		} else {
-			duplicated++
-		}
+	}
+
+	if !advanced {
+		return 0, 0, nil
 	}
 
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE origins SET
+			cursor = ?,
+			earliest_seq = coalesce(earliest_seq, ?),
 			latest_seq = max(coalesce(latest_seq, 0), ?),
 			labels_applied = labels_applied + ?,
 			labels_duplicated = labels_duplicated + ?,
@@ -171,8 +201,8 @@ func (s *Store) ApplyOriginFrame(ctx context.Context, frame OriginFrame) (applie
 			last_error = ?,
 			updated_at = ?
 		WHERE did = ?`,
-		frame.Seq, applied, duplicated, rejectedCount(frame), encodeTime(frame.ReceivedAt),
-		frame.RejectedReason, encodeTime(frame.ReceivedAt), frame.DID); err != nil {
+		cursor, earliestSeq, latestSeq, applied, duplicated, rejected,
+		lastEventAt, lastError, lastEventAt, did); err != nil {
 		return 0, 0, fmt.Errorf("update origin coverage: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

@@ -837,6 +837,66 @@ func TestCompactStorageAndOmitRawCBOR(t *testing.T) {
 	}
 }
 
+func TestApplyOriginFramesBatch(t *testing.T) {
+	ctx := context.Background()
+	db := openTestStore(t, ":memory:")
+	const did = "did:plc:batchorigin"
+	if err := db.UpsertOrigins(ctx, []Origin{{DID: did}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	applied, dup, err := db.ApplyOriginFrames(ctx, []OriginFrame{
+		{
+			DID: did, Seq: 1, ReceivedAt: now,
+			Events: []Event{{
+				UpstreamSequence: 1, LabelerDID: did, SubjectURI: "did:plc:s1",
+				Value: "a", CreatedAt: now,
+			}},
+		},
+		{
+			DID: did, Seq: 2, ReceivedAt: now.Add(time.Second),
+			RejectedReason: "LabelSrcMismatch: bad",
+		},
+		{
+			// Duplicate of seq 1's canonical label + a fresh label.
+			DID: did, Seq: 3, ReceivedAt: now.Add(2 * time.Second),
+			Events: []Event{
+				{
+					UpstreamSequence: 3, LabelerDID: did, SubjectURI: "did:plc:s1",
+					Value: "a", CreatedAt: now,
+				},
+				{
+					UpstreamSequence: 3, LabelerDID: did, SubjectURI: "did:plc:s2",
+					Value: "b", CreatedAt: now.Add(time.Second),
+				},
+			},
+		},
+		{
+			// Replay within the same batch (seq <= 3) must be skipped.
+			DID: did, Seq: 2, ReceivedAt: now.Add(3 * time.Second),
+			Events: []Event{{
+				UpstreamSequence: 2, LabelerDID: did, SubjectURI: "did:plc:s3",
+				Value: "c", CreatedAt: now.Add(2 * time.Second),
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied != 2 || dup != 1 {
+		t.Fatalf("batch applied=%d dup=%d, want 2/1", applied, dup)
+	}
+	origin, ok, err := db.GetOrigin(ctx, did)
+	if err != nil || !ok {
+		t.Fatalf("get origin = %+v, %v, %v", origin, ok, err)
+	}
+	if origin.Cursor != 3 || *origin.EarliestSeq != 1 || *origin.LatestSeq != 3 ||
+		origin.LabelsApplied != 2 || origin.LabelsDuplicated != 1 || origin.RejectedMessages != 1 ||
+		origin.LastError != "" {
+		t.Fatalf("origin state = %+v", origin)
+	}
+}
+
 func openTestStore(t *testing.T, path string) *Store {
 	t.Helper()
 	db, err := Open(context.Background(), path)
