@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -457,5 +459,77 @@ func TestGetLabelerValuesEndpoint(t *testing.T) {
 	empty := fetch("labeler=did:plc:unknown")
 	if len(empty.Values) != 0 || empty.Cursor != "" {
 		t.Fatalf("unknown labeler = %+v", empty)
+	}
+}
+
+type blockingReader struct {
+	failingReader
+	calls   atomic.Int64
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r *blockingReader) ListLabelerValues(context.Context, store.LabelerValueQuery) ([]store.LabelerValue, *store.LabelerValuePosition, error) {
+	if r.calls.Add(1) == 1 {
+		close(r.started)
+	}
+	<-r.release
+	return []store.LabelerValue{{
+		Value:            "spam",
+		AppliedCount:     10,
+		FirstSeenAt:      time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		LatestActivityAt: time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC),
+	}}, nil, nil
+}
+
+func TestSingleflightCoalescingAndCacheHeaders(t *testing.T) {
+	reader := &blockingReader{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	handler := httpapi.New(reader)
+
+	const callers = 20
+	var wg sync.WaitGroup
+	results := make([]*httptest.ResponseRecorder, callers)
+	for i := range callers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			// Vary parameter ordering to verify canonical flight keys coalesce identically.
+			path := "/xrpc/" + httpapi.GetLabelerValuesNSID + "?labeler=did:plc:northsky&limit=10"
+			if idx%2 == 1 {
+				path = "/xrpc/" + httpapi.GetLabelerValuesNSID + "?limit=10&labeler=did:plc:northsky"
+			}
+			results[idx] = request(handler, http.MethodGet, path)
+		}(i)
+	}
+
+	<-reader.started
+	time.Sleep(25 * time.Millisecond)
+	close(reader.release)
+	wg.Wait()
+
+	if got := reader.calls.Load(); got != 1 {
+		t.Fatalf("coalesced reader calls = %d, want 1", got)
+	}
+	for i, rec := range results {
+		if rec.Code != http.StatusOK {
+			t.Fatalf("caller %d status = %d %s", i, rec.Code, rec.Body)
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.HasPrefix(cc, "public, ") {
+			t.Fatalf("caller %d Cache-Control = %q, want public", i, cc)
+		}
+		if rec.Body.String() != results[0].Body.String() {
+			t.Fatalf("caller %d body mismatch", i)
+		}
+	}
+
+	// /healthz and error responses must remain no-store.
+	if cc := request(handler, http.MethodGet, "/healthz").Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("/healthz Cache-Control = %q, want no-store", cc)
+	}
+	if cc := request(handler, http.MethodGet, "/xrpc/"+httpapi.GetLabelerValuesNSID+"?labeler=bad").Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("error Cache-Control = %q, want no-store", cc)
 	}
 }

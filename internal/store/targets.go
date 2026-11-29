@@ -170,7 +170,7 @@ func (s *Store) listActiveAccountTargets(
 	stmt += " ORDER BY latest_sec DESC, latest_nsec DESC, latest_sub DESC, id DESC LIMIT ?"
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx, stmt, args...)
+	rows, err := s.readDB.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func (s *Store) listActiveRecordTargets(
 		LIMIT ?`
 	args = append(args, limit)
 
-	rows, err := s.db.QueryContext(ctx, stmt, args...)
+	rows, err := s.readDB.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, err
 	}

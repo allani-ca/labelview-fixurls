@@ -98,7 +98,7 @@ func (s *Store) ListLabeledAccounts(ctx context.Context, query AccountQuery) ([]
 	if query.Reverse {
 		order = " ORDER BY latest_sec ASC, latest_nsec ASC, latest_sub ASC, id ASC LIMIT ?"
 	}
-	rows, err := s.db.QueryContext(ctx, statement+order, append(args, query.Limit+1)...)
+	rows, err := s.readDB.QueryContext(ctx, statement+order, append(args, query.Limit+1)...)
 	if err != nil {
 		return nil, nil, err
 	}

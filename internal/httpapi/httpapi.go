@@ -36,8 +36,9 @@ const (
 )
 
 const (
-	defaultLimit = 50
-	maxLimit     = 200
+	defaultLimit  = 50
+	maxLimit      = 200
+	maxQueryBytes = 12 * 1024
 )
 
 func validDID(value string) bool { _, err := syntax.ParseDID(value); return err == nil }
@@ -58,14 +59,15 @@ type Reader interface {
 }
 
 type api struct {
-	reader Reader
+	reader    Reader
+	coalescer *responseCoalescer
 }
 
 func New(reader Reader) http.Handler {
-	api := api{reader: reader}
+	api := api{reader: reader, coalescer: newResponseCoalescer()}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", operationalRead(api.health))
-	mux.HandleFunc("/xrpc/{method}", publicRead(api.xrpc))
+	mux.HandleFunc("/xrpc/{method}", publicRead(api.serveXRPC))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})
@@ -74,6 +76,28 @@ func New(reader Reader) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
 	})
+}
+
+func (api api) serveXRPC(w http.ResponseWriter, r *http.Request) {
+	method := r.PathValue("method")
+	key, ok := canonicalFlightKey(method, r.URL.RawQuery)
+	if !ok {
+		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
+		defer cancel()
+		api.xrpc(w, r.WithContext(ctx))
+		return
+	}
+	resp, completed := api.coalescer.do(r.Context(), key, func() bufferedResponse {
+		flightReq, cancel := cloneRequestForFlight(r)
+		defer cancel()
+		buf := newResponseBuffer()
+		api.xrpc(buf, flightReq)
+		return buf.finish()
+	})
+	if !completed {
+		return
+	}
+	writeBuffered(w, method, r, resp)
 }
 
 func publicRead(handler http.HandlerFunc) http.HandlerFunc {
@@ -412,7 +436,7 @@ func (api api) getOriginBackfill(w http.ResponseWriter, r *http.Request) {
 }
 
 func parseXRPCQuery(rawQuery string, names ...string) (url.Values, error) {
-	if len(rawQuery) > 12*1024 {
+	if len(rawQuery) > maxQueryBytes {
 		return nil, invalidRequest("query is too long")
 	}
 	values, err := url.ParseQuery(rawQuery)
@@ -613,7 +637,9 @@ type gapResponse struct {
 }
 
 func (api api) health(w http.ResponseWriter, r *http.Request) {
-	state, err := api.reader.State(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
+	defer cancel()
+	state, err := api.reader.State(ctx)
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, "storage_unavailable")
 		return

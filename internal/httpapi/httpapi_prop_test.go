@@ -372,8 +372,11 @@ func FuzzXRPCRequest(f *testing.F) {
 			t.Fatalf("GET %s returned %d: %s", target, rec.Code, rec.Body)
 		}
 		isRedirect := rec.Code >= 300 && rec.Code < 400
+		cacheControl := rec.Header().Get("Cache-Control")
+		validCache := (rec.Code == http.StatusOK && strings.HasPrefix(cacheControl, "public, ")) ||
+			(rec.Code != http.StatusOK && cacheControl == "no-store")
 		if rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
-			rec.Header().Get("Cache-Control") != "no-store" ||
+			!validCache ||
 			(!isRedirect && rec.Header().Get("Content-Type") != "application/json") {
 			t.Fatalf("missing required headers on %s (status %d): %v", target, rec.Code, rec.Header())
 		}

@@ -63,7 +63,7 @@ func (s *Store) ListLabelerValues(ctx context.Context, query LabelerValueQuery) 
 	stmt += " ORDER BY latest_sec DESC, latest_nsec DESC, value ASC LIMIT ?"
 	args = append(args, query.Limit+1)
 
-	rows, err := s.db.QueryContext(ctx, stmt, args...)
+	rows, err := s.readDB.QueryContext(ctx, stmt, args...)
 	if err != nil {
 		return nil, nil, err
 	}

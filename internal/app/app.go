@@ -83,6 +83,9 @@ type Config struct {
 	// SQLiteCacheMB sets the SQLite page cache size in MiB. Zero uses
 	// store.DefaultCacheSizeMB.
 	SQLiteCacheMB int
+	// SQLiteReadConns sets the concurrent read-only SQLite WAL connection pool
+	// size for file-backed databases. Zero uses store.DefaultReadConns.
+	SQLiteReadConns int
 	// OmitRawCBOR skips persisting verbatim label CBOR in label_events.raw_cbor
 	// to reduce database size when raw CBOR archival is not needed.
 	OmitRawCBOR bool
@@ -116,6 +119,7 @@ func Run(ctx context.Context, config Config) error {
 
 	db, err := store.OpenWithOptions(ctx, databasePath, store.Options{
 		CacheSizeMB:     config.SQLiteCacheMB,
+		ReadConns:       config.SQLiteReadConns,
 		StoreRawCBOR:    !config.OmitRawCBOR,
 		StoreSignatures: !config.OmitSignatures,
 	})
@@ -205,6 +209,7 @@ func Run(ctx context.Context, config Config) error {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)

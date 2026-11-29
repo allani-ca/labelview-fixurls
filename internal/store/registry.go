@@ -142,7 +142,7 @@ func upsertLabelers(ctx context.Context, tx *sql.Tx, labelers []Labeler, authori
 
 // ListDelistedLabelers returns registry tombstones in DID order.
 func (s *Store) ListDelistedLabelers(ctx context.Context) ([]Delisted, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT did, delisted_at FROM delisted_labelers ORDER BY did")
+	rows, err := s.readDB.QueryContext(ctx, "SELECT did, delisted_at FROM delisted_labelers ORDER BY did")
 	if err != nil {
 		return nil, err
 	}
@@ -166,7 +166,7 @@ func (s *Store) ListDelistedLabelers(ctx context.Context) ([]Delisted, error) {
 // ListRejectedRegistryEntries returns isolated registry entries for audit,
 // most recent first.
 func (s *Store) ListRejectedRegistryEntries(ctx context.Context) ([]InvalidRegistryEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT did, reason, raw FROM rejected_registry_entries
 		WHERE id IN (SELECT max(id) FROM rejected_registry_entries GROUP BY raw)
 		ORDER BY id`)
@@ -189,7 +189,7 @@ func (s *Store) ListRejectedRegistryEntries(ctx context.Context) ([]InvalidRegis
 // GetLabeler returns one registry entry by DID.
 func (s *Store) GetLabeler(ctx context.Context, did string) (Labeler, bool, error) {
 	var labeler Labeler
-	row := s.db.QueryRowContext(ctx, `
+	row := s.readDB.QueryRowContext(ctx, `
 		SELECT did, endpoint, source, enabled, created_at, updated_at, last_upstream_seq, declarations
 		FROM labelers WHERE did = ?`, did)
 	if err := scanLabeler(row, &labeler); err != nil {
@@ -220,7 +220,7 @@ func (s *Store) ListLabelers(ctx context.Context, query LabelerQuery) (LabelerPa
 	statement += " ORDER BY did LIMIT ?"
 	arguments = append(arguments, query.Limit+1)
 
-	rows, err := s.db.QueryContext(ctx, statement, arguments...)
+	rows, err := s.readDB.QueryContext(ctx, statement, arguments...)
 	if err != nil {
 		return LabelerPage{}, err
 	}

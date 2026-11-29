@@ -202,7 +202,7 @@ func (s *Store) QuarantineFrame(ctx context.Context, quarantine Quarantine) erro
 
 // ListQuarantinedFrames returns quarantined relay frames in sequence order.
 func (s *Store) ListQuarantinedFrames(ctx context.Context) ([]QuarantinedFrame, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT sequence, reason, raw, received_at FROM quarantined_frames ORDER BY sequence`)
 	if err != nil {
 		return nil, err
@@ -234,7 +234,7 @@ func (s *Store) RecordGap(ctx context.Context, gap Gap) error {
 
 // ListGaps returns recorded replay gaps in detection order.
 func (s *Store) ListGaps(ctx context.Context) ([]Gap, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT from_sequence, to_sequence, reason, detected_at FROM replay_gaps ORDER BY id`)
 	if err != nil {
 		return nil, err
@@ -273,7 +273,7 @@ func (s *Store) State(ctx context.Context) (State, error) {
 	var lastFrameAt string
 	var gap Gap
 	var gapAt sql.NullString
-	err := s.db.QueryRowContext(ctx, `
+	err := s.readDB.QueryRowContext(ctx, `
 		SELECT cursor, last_frame_at, (SELECT count(*) FROM replay_gaps),
 			(SELECT count(*) FROM quarantined_frames),
 			coalesce(from_sequence, 0), coalesce(to_sequence, 0), coalesce(reason, ''), detected_at

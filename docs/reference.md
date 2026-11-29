@@ -21,7 +21,8 @@ CLI flags take precedence over environment variables. Empty environment variable
 | `-slingshot-url`        | `LABELVIEW_SLINGSHOT_URL`        | _(unset)_                                               | Optional Slingshot base URL for `did:plc` and `did:web` resolution via `com.bad-example.identity.resolveService`. Must be HTTP or HTTPS with no credentials, query, or fragment. |
 | `-record-resolver`      | `LABELVIEW_RECORD_RESOLVER`      | `https://slingshot.aly.town`                            | Slingshot origin serving `blue.microcosm.repo.getRecordByUri` for labeled record metadata enrichment across all lexicons. Pass `-record-resolver=""` to disable.                 |
 | `-record-workers`       | `LABELVIEW_RECORD_WORKERS`       | `8`                                                     | Maximum concurrent labeled record metadata lookups.                                                                                                                              |
-| `-sqlite-cache-mb`      | `LABELVIEW_SQLITE_CACHE_MB`      | `64`                                                    | SQLite page cache size (`PRAGMA cache_size`) in MiB.                                                                                                                             |
+| `-sqlite-cache-mb`      | `LABELVIEW_SQLITE_CACHE_MB`      | `64`                                                    | SQLite writer page cache size (`PRAGMA cache_size`) in MiB.                                                                                                                      |
+| `-sqlite-read-conns`    | `LABELVIEW_SQLITE_READ_CONNS`    | `8`                                                     | Concurrent read-only SQLite WAL connections opened for file-backed databases so HTTP reads never queue behind writes.                                                            |
 | `-store-raw-cbor`       | `LABELVIEW_STORE_RAW_CBOR`       | `true`                                                  | Persist verbatim label CBOR in `label_events.raw_cbor`. Set `false` to save disk space when raw CBOR archival is not needed.                                                     |
 | `-store-signatures`     | `LABELVIEW_STORE_SIGNATURES`     | `true`                                                  | Persist label cryptographic signatures in `label_events.signature`. Set `false` to save disk space when signature archival is not needed.                                        |
 
@@ -29,7 +30,7 @@ The `-reindex-records` command queues every stored labeled record URI for lookup
 
 ## HTTP and XRPC API
 
-All endpoints accept only `GET`, `HEAD`, and `OPTIONS`, return `Access-Control-Allow-Origin: *` and `Cache-Control: no-store`, and reject unknown query parameters. Query strings longer than 12 KiB return `InvalidRequest`.
+All endpoints accept only `GET`, `HEAD`, and `OPTIONS`, return `Access-Control-Allow-Origin: *`, and reject unknown query parameters. Successful `/xrpc/` queries coalesce identical concurrent in-flight requests and return public `Cache-Control` headers (`max-age=15, s-maxage=30, stale-while-revalidate=60`, or `max-age=60, s-maxage=300, stale-while-revalidate=600` for cursor-paginated event history); `/healthz` and error responses return `Cache-Control: no-store`. Query strings longer than 12 KiB return `InvalidRequest`.
 
 XRPC methods live under `/xrpc/` in the `town.aly.labelview` namespace with Lexicon schemas in `lexicon/town/aly/labelview/`. AT Protocol `bytes` fields (`signature` and `rawLabel`) serialize as `{"$bytes": "<base64>"}`.
 

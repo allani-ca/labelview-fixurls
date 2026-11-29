@@ -13,7 +13,7 @@ A lightweight mini-AppView for [AT Protocol](https://atproto.com) labels.
 
 ## XRPC API
 
-All query methods live under `/xrpc/` in the `town.aly.labelview` namespace (Lexicons in [`lexicon/town/aly/labelview/`](lexicon/town/aly/labelview/)), accept `GET` / `HEAD` / `OPTIONS`, and return `Access-Control-Allow-Origin: *` and `Cache-Control: no-store`.
+All query methods live under `/xrpc/` in the `town.aly.labelview` namespace (Lexicons in [`lexicon/town/aly/labelview/`](lexicon/town/aly/labelview/)), accept `GET` / `HEAD` / `OPTIONS`, return `Access-Control-Allow-Origin: *`, coalesce identical concurrent in-flight requests, and emit short public `Cache-Control` headers for edge caching (`no-store` on `/healthz` and error responses).
 
 | Endpoint                                          | Description                                                                                                                   |
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |

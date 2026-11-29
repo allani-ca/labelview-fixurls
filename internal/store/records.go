@@ -136,7 +136,7 @@ func (s *Store) ListLabeledRecords(ctx context.Context, query RecordQuery) ([]In
 	if query.Reverse {
 		order = " ORDER BY sort_key ASC, id ASC LIMIT ?"
 	}
-	rows, err := s.db.QueryContext(ctx, statement+order, append(args, query.Limit+1)...)
+	rows, err := s.readDB.QueryContext(ctx, statement+order, append(args, query.Limit+1)...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -180,7 +180,7 @@ func (s *Store) ListRepoCollections(ctx context.Context, did string, includeDele
 	)
 		GROUP BY collection
 		ORDER BY collection`
-	rows, err := s.db.QueryContext(ctx, statement, did)
+	rows, err := s.readDB.QueryContext(ctx, statement, did)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +199,7 @@ func (s *Store) ListRepoCollections(ctx context.Context, did string, includeDele
 
 // DueRecords returns up to limit record URIs due for Slingshot enrichment.
 func (s *Store) DueRecords(ctx context.Context, now time.Time, limit int) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := s.readDB.QueryContext(ctx,
 		"SELECT uri FROM labeled_records WHERE next_lookup <= ? ORDER BY next_lookup, id LIMIT ?",
 		now.Unix(), limit)
 	if err != nil {

@@ -278,7 +278,7 @@ func (s *Store) MarkOriginResult(ctx context.Context, did string, outcome Origin
 // GetOrigin returns one backfill origin by DID.
 func (s *Store) GetOrigin(ctx context.Context, did string) (Origin, bool, error) {
 	var origin Origin
-	row := s.db.QueryRowContext(ctx, originColumns+" WHERE did = ?", did)
+	row := s.readDB.QueryRowContext(ctx, originColumns+" WHERE did = ?", did)
 	if err := scanOrigin(row, &origin); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Origin{}, false, nil
@@ -305,7 +305,7 @@ func (s *Store) ListOrigins(ctx context.Context, query OriginQuery) (OriginPage,
 	statement += " ORDER BY did LIMIT ?"
 	arguments = append(arguments, query.Limit+1)
 
-	rows, err := s.db.QueryContext(ctx, statement, arguments...)
+	rows, err := s.readDB.QueryContext(ctx, statement, arguments...)
 	if err != nil {
 		return OriginPage{}, err
 	}
@@ -329,7 +329,7 @@ func (s *Store) ListOrigins(ctx context.Context, query OriginQuery) (OriginPage,
 // ListAllOrigins returns every backfill origin in DID order, for the engine's
 // scheduler. It is not exposed over the public API.
 func (s *Store) ListAllOrigins(ctx context.Context) ([]Origin, error) {
-	rows, err := s.db.QueryContext(ctx, originColumns+" ORDER BY did")
+	rows, err := s.readDB.QueryContext(ctx, originColumns+" ORDER BY did")
 	if err != nil {
 		return nil, err
 	}

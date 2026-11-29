@@ -67,6 +67,8 @@ func main() {
 		"concurrent labeled record metadata lookups")
 	flag.IntVar(&config.SQLiteCacheMB, "sqlite-cache-mb", envInt("LABELVIEW_SQLITE_CACHE_MB", store.DefaultCacheSizeMB),
 		"SQLite page cache size in MiB")
+	flag.IntVar(&config.SQLiteReadConns, "sqlite-read-conns", envInt("LABELVIEW_SQLITE_READ_CONNS", store.DefaultReadConns),
+		"concurrent read-only SQLite WAL connections for file-backed databases")
 	var storeRawCBOR, storeSignatures bool
 	flag.BoolVar(&storeRawCBOR, "store-raw-cbor", envBool("LABELVIEW_STORE_RAW_CBOR", true),
 		"store verbatim label CBOR bytes in label_events.raw_cbor")

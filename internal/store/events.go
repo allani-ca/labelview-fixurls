@@ -11,7 +11,7 @@ import (
 // ListServiceEvents returns stored labeler service declaration events in relay
 // sequence order. Delete operations carry a nil Record.
 func (s *Store) ListServiceEvents(ctx context.Context) ([]ServiceEvent, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.readDB.QueryContext(ctx, `
 		SELECT sequence, labeler_did, operation, collection, record, received_at
 		FROM service_events ORDER BY sequence`)
 	if err != nil {
@@ -106,7 +106,7 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 	if query.BeforeID > 0 {
 		var createdSec, createdNsec int64
 		var createdSub string
-		err := s.db.QueryRowContext(ctx, `
+		err := s.readDB.QueryRowContext(ctx, `
 			SELECT e.created_sec, e.created_nsec, e.created_sub FROM label_events e WHERE `+filter+` AND e.id = ?`,
 			append(append([]any{}, arguments...), query.BeforeID)...).Scan(&createdSec, &createdNsec, &createdSub)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -129,7 +129,7 @@ func (s *Store) ListEvents(ctx context.Context, query EventQuery) (EventPage, er
 	statement += order
 	arguments = append(arguments, query.Limit+1)
 
-	rows, err := s.db.QueryContext(ctx, statement, arguments...)
+	rows, err := s.readDB.QueryContext(ctx, statement, arguments...)
 	if err != nil {
 		return EventPage{}, err
 	}

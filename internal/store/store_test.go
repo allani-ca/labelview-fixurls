@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +56,70 @@ func TestOpenConfiguresSQLitePragmas(t *testing.T) {
 	if strings.ToLower(journalMode) != "wal" || synchronous != 1 || tempStore != 1 {
 		t.Fatalf("pragmas = journal_mode=%q synchronous=%d temp_store=%d, want wal/1/1",
 			journalMode, synchronous, tempStore)
+	}
+	var queryOnly int
+	if err := db.readDB.QueryRowContext(ctx, "PRAGMA query_only").Scan(&queryOnly); err != nil {
+		t.Fatal(err)
+	}
+	if queryOnly != 1 || db.readDB == db.db {
+		t.Fatalf("read pool not configured read-only: query_only=%d sameDB=%v", queryOnly, db.readDB == db.db)
+	}
+}
+
+// TestConcurrentReadersDuringWriteTx verifies file-backed WAL reads execute
+// concurrently on the dedicated read pool without waiting behind an active
+// writer transaction on s.db.
+func TestConcurrentReadersDuringWriteTx(t *testing.T) {
+	ctx := context.Background()
+	db := openTestStore(t, filepath.Join(t.TempDir(), "concurrent.db"))
+	base := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	if err := db.ApplyFrame(ctx, Frame{
+		Sequence: 1, ReceivedAt: base,
+		Events: []Event{{
+			UpstreamSequence: 1, LabelerDID: "did:plc:lbl", SubjectURI: "did:plc:acct",
+			Value: "spam", CreatedAt: base,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold an active write lock on the single writer connection.
+	conn, err := db.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
+	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := db.ListEvents(readCtx, EventQuery{LabelerDID: "did:plc:lbl", Limit: 10}); err != nil {
+				errs <- err
+				return
+			}
+			if _, _, err := db.ListActiveTargets(readCtx, TargetQuery{LabelerDID: "did:plc:lbl", Value: "spam", Limit: 10}); err != nil {
+				errs <- err
+				return
+			}
+			if _, _, err := db.ListLabelerValues(readCtx, LabelerValueQuery{LabelerDID: "did:plc:lbl", Limit: 10}); err != nil {
+				errs <- err
+				return
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent reader blocked or failed during write tx: %v", err)
 	}
 }
 

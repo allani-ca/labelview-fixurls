@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,12 +35,22 @@ const (
 	defaultLabelerLimit = 100
 	// DefaultCacheSizeMB is the default SQLite page cache size in MiB.
 	DefaultCacheSizeMB = 64
+	// DefaultReadConns is the default number of concurrent read-only SQLite
+	// WAL connections opened for file-backed databases.
+	DefaultReadConns = 8
+	// readerCacheSizeKB caps each read connection's private page cache at 8 MiB
+	// so concurrent readers stay lightweight and share the OS page cache / mmap.
+	readerCacheSizeKB = 8192
 )
 
 // Options configures SQLite tuning and optional storage fidelity.
 type Options struct {
-	// CacheSizeMB sets PRAGMA cache_size in MiB. Zero uses DefaultCacheSizeMB.
+	// CacheSizeMB sets PRAGMA cache_size in MiB for the writer connection.
+	// Zero uses DefaultCacheSizeMB.
 	CacheSizeMB int
+	// ReadConns sets the concurrent read-only WAL connection pool size for
+	// file-backed databases. Zero uses DefaultReadConns.
+	ReadConns int
 	// StoreRawCBOR persists verbatim label CBOR in label_events.raw_cbor.
 	StoreRawCBOR bool
 	// StoreSignatures persists label cryptographic signatures in
@@ -49,6 +60,7 @@ type Options struct {
 
 type Store struct {
 	db              *sql.DB
+	readDB          *sql.DB
 	storeRawCBOR    bool
 	storeSignatures bool
 	labelerMu       sync.RWMutex
@@ -274,6 +286,7 @@ var registerSQLiteFuncsOnce sync.Once
 
 func registerSQLiteFuncs() {
 	registerSQLiteFuncsOnce.Do(func() {
+		sqlite.Fdatasync(true)
 		_ = sqlite.RegisterDeterministicScalarFunction(
 			"labelview_canonical_hash", 7,
 			func(_ *sqlite.FunctionContext, args []driver.Value) (driver.Value, error) {
@@ -359,6 +372,12 @@ func OpenWithOptions(ctx context.Context, path string, opts Options) (*Store, er
 	if opts.CacheSizeMB == 0 {
 		opts.CacheSizeMB = DefaultCacheSizeMB
 	}
+	if opts.ReadConns < 0 {
+		return nil, errors.New("SQLite read connection count must be nonnegative")
+	}
+	if opts.ReadConns == 0 {
+		opts.ReadConns = DefaultReadConns
+	}
 	registerSQLiteFuncs()
 
 	db, err := sql.Open("sqlite", path)
@@ -366,18 +385,56 @@ func OpenWithOptions(ctx context.Context, path string, opts Options) (*Store, er
 		return nil, fmt.Errorf("open SQLite database: %w", err)
 	}
 
-	// Keep transactions serialized and keep in-memory databases on one connection.
+	// Keep write transactions serialized on one writer connection.
 	db.SetMaxOpenConns(1)
 	if err := migrate(ctx, db, path, opts.CacheSizeMB); err != nil {
 		db.Close()
 		return nil, err
 	}
+
+	// Open a separate read-only WAL pool for file-backed databases so HTTP
+	// readers run concurrently and never queue behind relay/backfill writers.
+	readDB := db
+	if isFileBackedPath(path) {
+		absPath, err := filepath.Abs(path)
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("resolve SQLite database path: %w", err)
+		}
+		readDSN := (&url.URL{
+			Scheme: "file",
+			Path:   filepath.ToSlash(absPath),
+			RawQuery: fmt.Sprintf(
+				"mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-%d)&_pragma=mmap_size(268435456)",
+				readerCacheSizeKB,
+			),
+		}).String()
+		pool, err := sql.Open("sqlite", readDSN)
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("open SQLite read pool: %w", err)
+		}
+		pool.SetMaxOpenConns(opts.ReadConns)
+		pool.SetMaxIdleConns(opts.ReadConns)
+		if err := pool.PingContext(ctx); err != nil {
+			pool.Close()
+			db.Close()
+			return nil, fmt.Errorf("verify SQLite read pool: %w", err)
+		}
+		readDB = pool
+	}
+
 	return &Store{
 		db:              db,
+		readDB:          readDB,
 		storeRawCBOR:    opts.StoreRawCBOR,
 		storeSignatures: opts.StoreSignatures,
 		labelerIDs:      make(map[string]int64),
 	}, nil
+}
+
+func isFileBackedPath(path string) bool {
+	return path != "" && path != ":memory:" && !strings.HasPrefix(path, "file:")
 }
 
 func migrate(ctx context.Context, db *sql.DB, path string, cacheSizeMB int) error {
@@ -459,7 +516,7 @@ func (s *Store) lookupLabelerID(ctx context.Context, did string) (int64, bool, e
 	if ok {
 		return id, true, nil
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM labeler_ids WHERE did = ?`, did).Scan(&id)
+	err := s.readDB.QueryRowContext(ctx, `SELECT id FROM labeler_ids WHERE did = ?`, did).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -473,7 +530,12 @@ func (s *Store) lookupLabelerID(ctx context.Context, did string) (int64, bool, e
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	var readErr error
+	if s.readDB != nil && s.readDB != s.db {
+		readErr = s.readDB.Close()
+	}
+	writeErr := s.db.Close()
+	return errors.Join(readErr, writeErr)
 }
 
 func (s *Store) BindRelay(ctx context.Context, identity string) error {
